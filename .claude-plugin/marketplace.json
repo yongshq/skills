@@ -1,0 +1,13 @@
+{
+  "name": "yongshq",
+  "owner": {
+    "name": "Yong"
+  },
+  "plugins": [
+    {
+      "name": "yong-skills",
+      "source": "./",
+      "description": "Yong's personal agent skills — portable methods with thin per-agent adapters."
+    }
+  ]
+}

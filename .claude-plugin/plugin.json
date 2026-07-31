@@ -1,0 +1,14 @@
+{
+  "name": "yong-skills",
+  "version": "0.1.0",
+  "description": "Yong's personal agent skills — portable methods with thin per-agent adapters.",
+  "author": {
+    "name": "Yong"
+  },
+  "license": "MIT",
+  "keywords": [
+    "skills",
+    "agent",
+    "claude-code"
+  ]
+}
