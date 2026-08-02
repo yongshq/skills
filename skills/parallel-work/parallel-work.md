@@ -53,16 +53,20 @@ guessing. If the user already gave a branch name or type, honor it.
 
 ### 4. Create the branch + worktree in one step
 
-Layout: put worktrees in a **sibling** directory `<repo>.worktrees/<branch>/`.
-Never nest a worktree inside the checkout — nesting confuses file watchers and
-tooling and risks committing the worktree by accident. The branch name includes
-its `type/` prefix, so the path nests one level (e.g.
-`<repo>.worktrees/feat/oauth-login/`).
+Layout: put worktrees in a **sibling** directory `<repo>.worktrees/<name>/`,
+using a **flat** folder name — the kebab `<name>` only, with **no `<type>/`
+prefix in the path**. A slash in the path would create a spurious nested `feat/`
+directory on disk (e.g. `<repo>.worktrees/feat/oauth-login/`); keep the `type/`
+prefix in the **branch name**, not the folder. So `feat/oauth-login` the branch
+lives in `<repo>.worktrees/oauth-login/` the folder. Never nest a worktree
+inside the checkout either — nesting confuses file watchers and tooling and
+risks committing the worktree by accident.
 
-Create it off the base branch in a single command:
+Create it off the base branch in a single command — note the path uses the flat
+`<name>` while `-b` gets the full `<type>/<name>` branch:
 
 ```sh
-git -C <repo-root> worktree add <repo-parent>/<repo-name>.worktrees/<type>/<name> -b <type>/<name> <base>
+git -C <repo-root> worktree add <repo-parent>/<repo-name>.worktrees/<name> -b <type>/<name> <base>
 ```
 
 If git refuses because the branch is already checked out in another worktree,
