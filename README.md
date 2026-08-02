@@ -22,6 +22,7 @@ Claude Code plugin.
 | Skill | Invoke | What it does |
 |-------|--------|--------------|
 | `feasibility` | `/feasibility <idea>` | Stress-tests an idea before you build it — honest verdict, prioritized caveats/risks, suggestions, always-on alternatives, and a decisive recommendation. |
+| `parallel-work` | `/parallel-work <task>` | Starts parallel work — creates a fresh `type/kebab-name` branch in an isolated linked git worktree before touching any files, sets it up (deps, env), and hands off. |
 
 ## Install
 
