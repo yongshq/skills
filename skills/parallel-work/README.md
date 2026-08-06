@@ -6,6 +6,12 @@ isolated linked git worktree **before any files are touched**, sets the worktree
 up (deps, gitignored env files), and hands off so the work proceeds without
 disturbing whatever is checked out in the main directory.
 
+It covers the other end of the cycle too: each run prunes dead worktree metadata
+and reports what has piled up — merged worktrees, never-used spin-ups, branches
+whose worktree is already gone — and asking it to `cleanup` runs that pass on its
+own. Removal is always offered, never automatic, and anything holding uncommitted
+work is left alone.
+
 ## Files
 
 - **`parallel-work.md`** — the portable method. Pure markdown, no vendor syntax.

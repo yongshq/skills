@@ -33,7 +33,54 @@ Branch off `main` by default. Use a different base **only if the user explicitly
 named one.** Verify the base branch exists. Optionally fetch/update it first so
 the new branch starts from current work; mention it if you skip that.
 
-### 3. Derive the branch name
+### 3. Tidy the shelf
+
+Worktrees accumulate. Before adding another, prune what's dead and take stock of
+what's left — but **remove nothing that holds work**, and don't turn a request to
+start work into a housekeeping session. Prune automatically; everything else is
+reported and offered, not done.
+
+First, the free one — this only drops metadata for worktrees whose directory is
+already gone, so it is always safe:
+
+```sh
+git -C <repo-root> worktree prune
+```
+
+Then take the inventory and classify each worktree other than the main checkout:
+
+```sh
+git -C <repo-root> worktree list --porcelain
+git -C <repo-root> branch --format='%(refname:short) %(worktreepath)'
+git -C <path> status --porcelain          # per worktree: dirty?
+git -C <repo-root> rev-list --count <base>..<branch>   # per branch: commits ahead
+```
+
+| State | Signal | Action |
+| --- | --- | --- |
+| **Active** | `status --porcelain` non-empty | Leave alone. Don't offer it. |
+| **Live work** | clean, ahead > 0, not merged into base | Leave alone. Mention it exists. |
+| **Merged** | clean, ahead > 0, merged into base | Offer to remove. |
+| **Empty spin-up** | clean, ahead == 0 | Offer to remove — created, never used. |
+| **Stale metadata** | directory missing | Already handled by `prune`. |
+| **Stale branch** | merged into base, `%(worktreepath)` empty | Offer `git branch -d`. |
+
+Two traps to respect:
+
+- **"Merged into base" alone is not a removal signal.** A branch cut moments ago
+  has zero commits, so it is trivially "merged" — and may be carrying a full set
+  of uncommitted changes. Always pair the merged check with the ahead-count and
+  the dirty check, in that order of authority: dirty wins over everything.
+- **A squash-merged branch never looks merged by ancestry.** If the project
+  squashes, `--merged` will miss branches whose work is fully landed. Being ahead
+  but behind the base is the hint; confirm with the user rather than guessing.
+
+Remove only what the user approves, with the non-destructive forms — `git
+worktree remove <path>` and `git branch -d <branch>`, never `--force` or `-D`
+unprompted. Both refuse to destroy unmerged work on their own; that refusal is a
+safety net, so surface it rather than overriding it.
+
+### 4. Derive the branch name
 
 Follow the commitlint-style convention: `<type>/<short-kebab-description>`.
 
@@ -51,7 +98,7 @@ Follow the commitlint-style convention: `<type>/<short-kebab-description>`.
 If the task is too vague to name confidently, ask one short question rather than
 guessing. If the user already gave a branch name or type, honor it.
 
-### 4. Create the branch + worktree in one step
+### 5. Create the branch + worktree in one step
 
 Layout: put worktrees in a **sibling** directory `<repo>.worktrees/<name>/`,
 using a **flat** folder name — the kebab `<name>` only, with **no `<type>/`
@@ -72,7 +119,7 @@ git -C <repo-root> worktree add <repo-parent>/<repo-name>.worktrees/<name> -b <t
 If git refuses because the branch is already checked out in another worktree,
 that's the collision guard working — surface it; don't force past it.
 
-### 5. Set up the fresh worktree before working
+### 6. Set up the fresh worktree before working
 
 A fresh worktree does **not** carry over gitignored files — installed
 dependencies, build artifacts, or env files. It looks "broken" but just isn't
@@ -84,18 +131,34 @@ set up yet. Before starting the task:
   checkout.
 - Run any other setup the repo's docs/scripts imply.
 
-### 6. Report and hand off
+### 7. Report and hand off
 
 Tell the user:
 - the new branch name and base it was cut from,
 - the absolute worktree path,
 - how to enter it (e.g. `cd <path>`),
-- what setup you ran (or that setup is still needed and why).
+- what setup you ran (or that setup is still needed and why),
+- anything step 3 turned up: what `prune` cleared, and any merged worktrees,
+  empty spin-ups, or stale branches worth removing. Keep this to a short line or
+  two — it's a footnote to the handoff, not the headline. Say nothing if the
+  shelf was already clean.
 
 Then continue the actual task **inside the worktree**, not the main checkout.
 
-## Cleanup (for later, when the work is merged)
+## Cleanup on its own
+
+The same classification in step 3, run as the whole job rather than as a
+prelude — for when the user asks to tidy worktrees rather than start work. Take
+the inventory, present what's removable grouped by category with a one-line
+reason each, and act only on what they pick.
 
 - `git worktree list` — see all worktrees.
-- `git worktree remove <path>` (add `--force` if it warns) — remove one.
-- `git worktree prune` — clean up stale metadata.
+- `git worktree prune` — drop metadata for worktrees whose directory is gone.
+- `git worktree remove <path>` — remove one. It refuses when the worktree is
+  dirty; `--force` overrides that, so ask before reaching for it.
+- `git branch -d <branch>` — delete a branch whose work is merged. It refuses
+  unmerged branches; `-D` overrides that, so ask before reaching for it.
+
+Removing a worktree does **not** delete its branch, and deleting a branch does
+not remove its worktree — they are separate objects, and a tidy-up that only
+does the first leaves the branch list growing. Do both when the work is done.
