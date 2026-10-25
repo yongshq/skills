@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { test } from 'node:test';
 import { renderFile } from '../src/render.js';
 
@@ -34,8 +34,48 @@ test('local images are copied beside the page', () => {
   assert.match(page, /Image not found: missing.png/);
 });
 
+test('missing media is labelled by kind', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'loupe-page-'));
+  const md = join(dir, 'page.md');
+  writeFileSync(md, '# T\n\n## Demo\n\n![Demo](clip.MP4) ![Shot](shot.png)\n');
+  const page = readFileSync(renderFile(md, { home: join(dir, 'home') }).indexFile, 'utf8');
+  assert.match(page, /Video not found: clip.MP4/);
+  assert.match(page, /Image not found: shot.png/);
+  assert.doesNotMatch(page, /Image not found: clip/);
+});
+
+test('assets are copied again only when the source changed, and unused ones go', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'loupe-page-'));
+  const home = join(dir, 'home');
+  writeFileSync(join(dir, 'clip.mp4'), 'first take');
+  writeFileSync(join(dir, 'roof.png'), 'roof');
+  const md = join(dir, 'page.md');
+  writeFileSync(md, '# T\n\n## Demo\n\n![Demo](clip.mp4) ![Roof](roof.png)\n');
+  const first = renderFile(md, { home });
+  const assets = join(first.dir, 'assets');
+  const clip = join(assets, readdirSync(assets).find((name) => name.endsWith('clip.mp4')));
+  const source = statSync(join(dir, 'clip.mp4'));
+  assert.ok(Math.abs(statSync(clip).mtimeMs - source.mtimeMs) < 1);
+
+  // A same-size marker with the source's mtime survives a re-render: no copy.
+  writeFileSync(clip, 'marker!!!!');
+  utimesSync(clip, source.atime, source.mtime);
+  renderFile(md, { home });
+  assert.equal(readFileSync(clip, 'utf8'), 'marker!!!!');
+
+  // A changed source is copied again.
+  writeFileSync(join(dir, 'clip.mp4'), 'second, longer take');
+  renderFile(md, { home });
+  assert.equal(readFileSync(clip, 'utf8'), 'second, longer take');
+
+  // An asset the markdown stopped using is removed.
+  writeFileSync(md, '# T\n\n## Demo\n\n![Demo](clip.mp4)\n');
+  renderFile(md, { home });
+  assert.deepEqual(readdirSync(assets), [basename(clip)]);
+});
+
 test('the template sources contain no em or en dashes', () => {
-  for (const file of ['loupe.css', 'client.js', 'page.js', 'markdown.js', 'timeline.js', 'cli.js', 'render.js', 'imagesize.js']) {
+  for (const file of ['loupe.css', 'scroll.js', 'client.js', 'server.js', 'diff.js', 'page.js', 'markdown.js', 'timeline.js', 'cli.js', 'render.js', 'imagesize.js']) {
     assert.doesNotMatch(readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8'), DASHES, file);
   }
 });

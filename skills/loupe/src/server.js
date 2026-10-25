@@ -1,6 +1,6 @@
 // The local page server: serves ~/.loupe/pages on 127.0.0.1 and keeps one
 // event stream per open tab, so a re-render can refresh the tab in place.
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { createReadStream, readdirSync, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, join, normalize, sep } from 'node:path';
 import { escapeHtml } from './markdown.js';
@@ -29,6 +29,36 @@ const HEARTBEAT_MS = 20000;
 // in that gap waits briefly for it to reconnect instead of opening a new tab.
 const RECONNECT_GRACE_MS = 4000;
 const RECONNECT_WAIT_MS = 2500;
+// Copied images and videos come from wherever the markdown pointed, so one
+// opened as a document (an SVG in a new tab) must not run script on this
+// origin, where it could read every other page.
+const ASSET_HEADERS = {
+  'content-security-policy': "script-src 'none'; sandbox",
+  'x-content-type-options': 'nosniff',
+};
+export const UNSATISFIABLE = Symbol('unsatisfiable');
+
+// `bytes=a-b`, `bytes=a-`, or `bytes=-n` as inclusive offsets, null when
+// there is no usable Range (serve it whole), or UNSATISFIABLE for a byte
+// range this file cannot meet. Multiple ranges are served whole.
+export function byteRange(header, size) {
+  if (!header) return null;
+  const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+  if (!match) return /^bytes=[^,]*$/.test(header.trim()) ? UNSATISFIABLE : null;
+  const [, first, last] = match;
+  let start;
+  let end;
+  if (first === '') {
+    if (last === '' || Number(last) === 0) return UNSATISFIABLE;
+    start = Math.max(0, size - Number(last));
+    end = size - 1;
+  } else {
+    start = Number(first);
+    end = last === '' ? size - 1 : Math.min(Number(last), size - 1);
+  }
+  if (start >= size || start > end) return UNSATISFIABLE;
+  return { start, end };
+}
 
 export function listPages(home) {
   let names = [];
@@ -117,22 +147,39 @@ export function createLoupeServer({ home, onStop = () => {} }) {
     return clients;
   }
 
-  function serveFile(res, slug, rest) {
+  // Files stream, so a long video costs no memory, and honour a single byte
+  // range, so a video player can seek.
+  function serveFile(req, res, slug, rest) {
     const base = join(pagesDir(home), slug);
     const file = normalize(join(base, rest || 'index.html'));
     if (file !== base && !file.startsWith(base + sep)) return sendJson(res, 404, { error: 'not found' });
-    let body;
+    let size;
     try {
-      if (!statSync(file).isFile()) throw new Error('not a file');
-      body = readFileSync(file);
+      const stat = statSync(file);
+      if (!stat.isFile()) throw new Error('not a file');
+      size = stat.size;
     } catch {
       return sendJson(res, 404, { error: 'not found' });
     }
-    res.writeHead(200, {
+    const headers = {
       'content-type': TYPES[extname(file).toLowerCase()] ?? 'application/octet-stream',
       'cache-control': 'no-store',
-    });
-    res.end(body);
+      'accept-ranges': 'bytes',
+      ...(file.startsWith(join(base, 'assets') + sep) ? ASSET_HEADERS : null),
+    };
+    const range = byteRange(req.headers.range, size);
+    if (range === UNSATISFIABLE) {
+      res.writeHead(416, { ...headers, 'content-range': `bytes */${size}` });
+      return res.end();
+    }
+    const { start, end } = range ?? { start: 0, end: size - 1 };
+    if (range) headers['content-range'] = `bytes ${start}-${end}/${size}`;
+    res.writeHead(range ? 206 : 200, { ...headers, 'content-length': end - start + 1 });
+    if (req.method === 'HEAD' || size === 0) return res.end();
+    const stream = createReadStream(file, { start, end });
+    stream.on('error', () => res.destroy());
+    res.on('close', () => stream.destroy());
+    stream.pipe(res);
   }
 
   const server = createServer(async (req, res) => {
@@ -174,7 +221,7 @@ export function createLoupeServer({ home, onStop = () => {} }) {
       res.writeHead(301, { location: `/${parts[0]}/` });
       return res.end();
     }
-    return serveFile(res, parts[0], parts.slice(1).join('/'));
+    return serveFile(req, res, parts[0], parts.slice(1).join('/'));
   });
 
   const heartbeat = setInterval(() => {

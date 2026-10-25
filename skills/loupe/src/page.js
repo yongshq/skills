@@ -5,6 +5,8 @@ import { escapeHtml } from './markdown.js';
 import { displayTime, localKey } from './timeline.js';
 
 const CSS = readFileSync(new URL('./loupe.css', import.meta.url), 'utf8');
+// scroll.js and client.js share one block, so the helpers stay out of globals.
+const SCROLL = readFileSync(new URL('./scroll.js', import.meta.url), 'utf8');
 const CLIENT = readFileSync(new URL('./client.js', import.meta.url), 'utf8');
 
 // Runs in <head> so the rail is in its final state before first paint.
@@ -112,8 +114,9 @@ ${cards}
 ${railContent}
 </div>
 </aside>
-<script>
-${CLIENT}</script>
+<script>{
+${SCROLL}
+${CLIENT}}</script>
 </body>
 </html>
 `;

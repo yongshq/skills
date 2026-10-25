@@ -77,17 +77,14 @@
     if (entry) jump(entry.dataset.target);
   });
 
-  // Where the reader is: the last card whose top has scrolled past the top of
-  // the viewport, and how far into it. Pixels from the top alone go wrong
-  // when images above have not loaded yet.
+  // Where the reader is (readerPosition, from scroll.js), plus the raw
+  // scroll offsets as a fallback.
   const position = () => {
-    let card = null;
-    for (const section of document.querySelectorAll('main > section[id]')) {
-      if (section.getBoundingClientRect().top > 1) break;
-      card = section;
-    }
-    const offset = card ? -card.getBoundingClientRect().top : 0;
-    return { id: card ? card.id : null, offset, y: window.scrollY, rail: railBody.scrollTop };
+    const cards = [...document.querySelectorAll('main > section[id]')].map((section) => ({
+      id: section.id,
+      top: section.getBoundingClientRect().top,
+    }));
+    return { ...readerPosition(cards), y: window.scrollY, rail: railBody.scrollTop };
   };
 
   // Put the reader back where they were before a live reload, and again each
@@ -101,8 +98,7 @@
       const pos = JSON.parse(saved);
       const restore = () => {
         const card = pos.id && document.getElementById(pos.id);
-        const y = card ? card.getBoundingClientRect().top + window.scrollY + pos.offset : pos.y || 0;
-        window.scrollTo(0, y);
+        window.scrollTo(0, restoreTop(pos, card ? card.getBoundingClientRect().top : null, window.scrollY));
       };
       restore();
       railBody.scrollTop = pos.rail || 0;

@@ -51,12 +51,16 @@ Environment:
   short hash of its absolute path. The page is written to
   `~/.loupe/pages/<slug>/index.html` with all CSS and JS inline (no CDN). Local
   images and videos (by extension: png jpg jpeg gif webp avif svg mp4 webm mov)
-  are copied into `assets/` beside it, from wherever they are on disk; images
+  are copied into `assets/` beside it, from wherever they are on disk, and
+  copied again only when their size or modification time changes; images
   get their pixel size so the layout does not shift as they load. Other local
-  files are never copied. Links and images with a scheme other than `http(s)`,
+  files are never copied. Assets are served with byte ranges, so videos seek,
+  and with a `sandbox` content security policy, so an SVG opened on its own
+  cannot run script. Links and images with a scheme other than `http(s)`,
   `mailto`, or `tel` render as plain text.
 - **Change tracking.** A snapshot of the markdown is kept as `source.md` beside
-  the page. Each render compares sections (by H2 id: `notes`, `notes-2`) with that snapshot;
+  the page. Each render compares sections (by H2 heading and content, then by id:
+  `notes`, `notes-2`) with that snapshot;
   changed and new sections get a badge, and an entry goes into `history.json`
   (capped at 50; renders that changed nothing are not recorded).
 - **Timeline rail.** List entries from the markdown's `## Timeline` and `## Log`
@@ -82,10 +86,9 @@ Environment:
   images and videos above finish loading, until the reader scrolls.
 
 Limits worth knowing: a browser that puts background tabs to sleep drops their
-connection, so the next render opens a fresh tab. Section matching is by the id
-made from the heading text, so renaming a heading reads as one section removed
-and one added. Videos are served whole (no range requests), so seeking in a
-long video may not work.
+connection, so the next render opens a fresh tab. Sections match by heading
+and content first, then by the id made from the heading text, so renaming a
+heading reads as one section removed and one added.
 
 ## Markdown conventions
 

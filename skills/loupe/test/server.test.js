@@ -7,7 +7,7 @@ import { after, before, test } from 'node:test';
 import { deliver, ensureServer, runningServer } from '../src/cli.js';
 import { serverFile } from '../src/paths.js';
 import { renderFile } from '../src/render.js';
-import { createLoupeServer } from '../src/server.js';
+import { byteRange, createLoupeServer, UNSATISFIABLE } from '../src/server.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'loupe-server-'));
 const home = join(dir, 'home');
@@ -176,4 +176,67 @@ test('--open reopens the file:// fallback and opens a tab beside a live one', as
   await new Promise((done) => setTimeout(done, 50));
   assert.match(tab.data, /event: reload\n/);
   tab.close();
+});
+
+function assetPage(name) {
+  const video = Buffer.from(Array.from({ length: 1000 }, (_, i) => i % 256));
+  writeFileSync(join(dir, `${name}.mp4`), video);
+  writeFileSync(join(dir, `${name}.svg`), '<svg xmlns="http://www.w3.org/2000/svg"><script>document.title="pwn"</script></svg>');
+  const { result } = page(name, `# Shed\n\n## Demo\n\n![Demo](${name}.mp4) ![Plan](${name}.svg)\n`);
+  const html = readFileSync(result.indexFile, 'utf8');
+  const src = (ext) => new RegExp(`src="(assets/[^"]+\\.${ext})"`).exec(html)[1];
+  return { video, url: (ext) => `http://127.0.0.1:${port}/${result.slug}/${src(ext)}` };
+}
+
+test('assets are served with a no-script sandbox, pages are not', async () => {
+  const { url } = assetPage('locked');
+  const svg = await fetch(url('svg'));
+  assert.equal(svg.status, 200);
+  assert.equal(svg.headers.get('content-type'), 'image/svg+xml');
+  assert.equal(svg.headers.get('content-security-policy'), "script-src 'none'; sandbox");
+  assert.equal(svg.headers.get('x-content-type-options'), 'nosniff');
+  assert.match(await svg.text(), /<svg/);
+  const video = await fetch(url('mp4'));
+  assert.equal(video.headers.get('content-security-policy'), "script-src 'none'; sandbox");
+  const index = await fetch(url('mp4').replace(/assets\/.*$/, ''));
+  assert.equal(index.headers.get('content-security-policy'), null);
+});
+
+test('files honour a byte range, so a video can seek', async () => {
+  const { video, url } = assetPage('seek');
+  const whole = await fetch(url('mp4'));
+  assert.equal(whole.status, 200);
+  assert.equal(whole.headers.get('accept-ranges'), 'bytes');
+  assert.equal(whole.headers.get('content-length'), '1000');
+  assert.deepEqual(Buffer.from(await whole.arrayBuffer()), video);
+
+  const cases = [
+    ['bytes=0-99', 0, 99],
+    ['bytes=900-', 900, 999],
+    ['bytes=-10', 990, 999],
+    ['bytes=990-5000', 990, 999],
+  ];
+  for (const [range, start, end] of cases) {
+    const res = await fetch(url('mp4'), { headers: { range } });
+    assert.equal(res.status, 206, range);
+    assert.equal(res.headers.get('content-range'), `bytes ${start}-${end}/1000`, range);
+    assert.equal(res.headers.get('content-length'), String(end - start + 1), range);
+    assert.equal(res.headers.get('content-type'), 'video/mp4');
+    assert.deepEqual(Buffer.from(await res.arrayBuffer()), video.subarray(start, end + 1), range);
+  }
+
+  for (const range of ['bytes=1000-', 'bytes=50-10', 'bytes=-0', 'bytes=x-y']) {
+    const res = await fetch(url('mp4'), { headers: { range } });
+    assert.equal(res.status, 416, range);
+    assert.equal(res.headers.get('content-range'), 'bytes */1000', range);
+    await res.arrayBuffer();
+  }
+});
+
+test('byteRange ignores what it cannot use', () => {
+  assert.equal(byteRange(undefined, 10), null);
+  assert.equal(byteRange('bytes=0-1,4-5', 10), null);
+  assert.equal(byteRange('items=0-1', 10), null);
+  assert.equal(byteRange('bytes=0-', 0), UNSATISFIABLE);
+  assert.deepEqual(byteRange('bytes=-20', 10), { start: 0, end: 9 });
 });

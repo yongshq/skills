@@ -1,7 +1,7 @@
 // One render: markdown file in, page directory out, with change tracking
 // against the snapshot the previous render left behind.
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path';
 import { appendHistory, badgesFrom, diffSections } from './diff.js';
@@ -27,9 +27,21 @@ function decodePath(path) {
   }
 }
 
+// Same size and modification time as the source: already copied.
+function upToDate(source, copy) {
+  try {
+    const dest = statSync(copy);
+    return dest.size === source.size && Math.abs(dest.mtimeMs - source.mtimeMs) < 1;
+  } catch {
+    return false;
+  }
+}
+
 // Local images and videos are copied next to the page so it works over http
-// and file://. Any other local file is never copied, wherever it lives.
-export function assetResolver(sourceDir, assetsDir) {
+// and file://. Any other local file is never copied, wherever it lives. A copy
+// is redone only when its source changed, so a long screen recording is not
+// copied again on every render; `used` collects the names this render needs.
+export function assetResolver(sourceDir, assetsDir, used = new Set()) {
   const copied = new Map();
   return (href) => {
     if (!href) return null;
@@ -39,21 +51,37 @@ export function assetResolver(sourceDir, assetsDir) {
     if (!kind) return { note: 'Not an image or video, so not copied' };
     const file = isAbsolute(clean) ? clean : resolve(sourceDir, clean);
     if (copied.has(file)) return copied.get(file);
-    let ok = false;
+    let stat = null;
     try {
-      ok = statSync(file).isFile();
+      stat = statSync(file);
     } catch {
-      ok = false;
+      stat = null;
     }
-    if (!ok) return null;
+    if (!stat?.isFile()) return null;
     const hash = createHash('sha256').update(file).digest('hex').slice(0, 8);
     const name = `${hash}-${basename(file).replace(/[^\w.-]+/g, '_')}`;
-    mkdirSync(assetsDir, { recursive: true });
-    copyFileSync(file, join(assetsDir, name));
+    const copy = join(assetsDir, name);
+    if (!upToDate(stat, copy)) {
+      mkdirSync(assetsDir, { recursive: true });
+      copyFileSync(file, copy);
+      utimesSync(copy, stat.atime, stat.mtime);
+    }
+    used.add(name);
     const asset = { src: `assets/${encodeURIComponent(name)}`, ...(kind === 'image' ? imageSize(file) : null) };
     copied.set(file, asset);
     return asset;
   };
+}
+
+// Copies the markdown no longer points at go, so assets/ does not grow.
+function pruneAssets(assetsDir, used) {
+  let names = [];
+  try {
+    names = readdirSync(assetsDir);
+  } catch {
+    return;
+  }
+  for (const name of names) if (!used.has(name)) rmSync(join(assetsDir, name), { recursive: true, force: true });
 }
 
 function tildePath(file) {
@@ -70,11 +98,11 @@ export function renderFile(mdPath, { home, now = new Date() }) {
   const snapshotFile = join(dir, 'source.md');
   const historyFile = join(dir, 'history.json');
   mkdirSync(dir, { recursive: true });
-  rmSync(assetsDir, { recursive: true, force: true });
 
   const text = readFileSync(source, 'utf8');
   const fallbackTitle = basename(source, extname(source));
-  const md = createMarkdown({ resolveAsset: assetResolver(dirname(source), assetsDir) });
+  const usedAssets = new Set();
+  const md = createMarkdown({ resolveAsset: assetResolver(dirname(source), assetsDir, usedAssets) });
   const doc = parseDocument(text, md, { fallbackTitle });
 
   const previous = existsSync(snapshotFile)
@@ -92,6 +120,8 @@ export function renderFile(mdPath, { home, now = new Date() }) {
     sourceLabel: tildePath(source),
     renderedAt: now,
   });
+
+  pruneAssets(assetsDir, usedAssets);
 
   const indexFile = join(dir, 'index.html');
   writeFileSync(indexFile, html);

@@ -8,21 +8,36 @@ function bodySections(doc) {
 
 const ref = (s) => ({ key: s.id, id: s.id, title: s.heading });
 
-// Sections match by their unique id (`notes`, `notes-2`), which comes from the
-// heading text, so a rename reads as removed plus added and duplicate
-// headings stay apart.
+// A section matches an old one with the same heading and content first, so a
+// duplicate heading inserted above an untouched section reads as added, not
+// as the old one updated. What is left matches by unique id (`notes`,
+// `notes-2`), which comes from the heading text, so a rename reads as removed
+// plus added and duplicate headings stay apart.
 export function diffSections(prev, next) {
   if (!prev) return { first: true, changed: [], added: [], removed: [] };
-  const before = new Map(bodySections(prev).map((s) => [s.id, s]));
-  const after = new Map(bodySections(next).map((s) => [s.id, s]));
+  const before = bodySections(prev);
+  const after = bodySections(next);
+  const match = new Map();
+  const taken = new Set();
+  const pair = (same) => {
+    for (const section of after) {
+      if (match.has(section)) continue;
+      const old = before.find((s) => !taken.has(s) && same(s, section));
+      if (!old) continue;
+      match.set(section, old);
+      taken.add(old);
+    }
+  };
+  pair((a, b) => a.heading === b.heading && a.hash === b.hash);
+  pair((a, b) => a.id === b.id);
   const changed = [];
   const added = [];
-  for (const section of after.values()) {
-    const old = before.get(section.id);
+  for (const section of after) {
+    const old = match.get(section);
     if (!old) added.push(ref(section));
     else if (old.hash !== section.hash) changed.push(ref(section));
   }
-  const removed = [...before.values()].filter((s) => !after.has(s.id)).map((s) => s.heading);
+  const removed = before.filter((s) => !taken.has(s)).map((s) => s.heading);
   return { first: false, changed, added, removed };
 }
 

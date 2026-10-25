@@ -180,7 +180,8 @@ export function createMarkdown({ resolveAsset = (href) => href } = {}) {
     if (!url) return escapeHtml(alt || href);
     const asset = resolveAsset(url);
     if (!asset) {
-      return `<span class="image-missing">Image not found: ${escapeHtml(href)}</span>`;
+      const label = { image: 'Image', video: 'Video' }[mediaKind(url)] ?? 'File';
+      return `<span class="image-missing">${label} not found: ${escapeHtml(href)}</span>`;
     }
     const { src, width, height, note } = typeof asset === 'string' ? { src: asset } : asset;
     if (note) return `<span class="image-missing">${escapeHtml(note)}: ${escapeHtml(href)}</span>`;

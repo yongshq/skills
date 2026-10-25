@@ -83,3 +83,14 @@ test('duplicate headings are tracked apart by id', () => {
   const badges = badgesFrom(appendHistory([{ at: 'x', first: true, changed: [], added: [], removed: [] }], second, '2026-10-25T12:00:00.000Z'));
   assert.deepEqual([...badges.keys()], ['notes-2']);
 });
+
+test('a duplicate heading inserted above an untouched one reads as added', () => {
+  const before = parseDocument('# T\n\n## Intro2\n\nhello\n\n## Notes\n\nold notes\n');
+  const after = parseDocument('# T\n\n## Notes\n\nbrand new notes\n\n## Intro2\n\nhello\n\n## Notes\n\nold notes\n');
+  const diff = diffSections(before, after);
+  assert.deepEqual(diff.changed, []);
+  assert.deepEqual(diff.added.map((s) => s.id), ['notes']);
+  assert.deepEqual(diff.removed, []);
+  const badges = badgesFrom(appendHistory([{ at: 'x', first: true, changed: [], added: [], removed: [] }], diff, '2026-10-25T12:00:00.000Z'));
+  assert.deepEqual([...badges], [['notes', { kind: 'new', at: '2026-10-25T12:00:00.000Z' }]]);
+});
