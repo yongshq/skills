@@ -25,6 +25,7 @@ import struct
 import tempfile
 import threading
 import unittest
+import unittest.mock
 import urllib.parse
 import zlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -1974,6 +1975,24 @@ class StatsCompareMedia(unittest.TestCase):
         with markdown.media(self.assets()):
             out = markdown.render("![x](a%00.png)")
         self.assertIn('<span class="media-missing">Image not found: a%00.png</span>', out)
+
+    def test_an_unreadable_directory_or_vanished_media_is_not_found_not_a_crash(self):
+        locked = os.path.join(self.src, "locked.png")
+        shutil.copy(os.path.join(self.src, "shots", "after.png"), locked)
+        os.chmod(locked, 0)
+        os.mkdir(os.path.join(self.src, "dir.png"))
+        try:
+            with markdown.media(self.assets()):
+                out = markdown.render("![a](locked.png) ![b](dir.png)")
+        finally:
+            os.chmod(locked, 0o600)
+        for name in ("locked.png", "dir.png"):
+            self.assertIn('<span class="media-missing">Image not found: %s</span>' % name, out)
+        # A file that goes between the stat and the copy.
+        with unittest.mock.patch("shutil.copy2", side_effect=FileNotFoundError):
+            with markdown.media(self.assets()):
+                out = markdown.render("![v](shots/after.png)")
+        self.assertIn('<span class="media-missing">Image not found: shots/after.png</span>', out)
 
     def test_only_paths_become_media_and_web_images_stay_links(self):
         out = markdown.render("![a](https://example.com/a.png) ![b](data:image/png;base64,xx) "

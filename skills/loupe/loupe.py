@@ -541,7 +541,7 @@ def render_draft(block, idx, ident=None, back=None):
         parts = ['<section class="card"%s>' % anchor, head]
     if block.get("note"):
         parts.append('<p class="note-inline">%s</p>' % esc(block["note"]))
-    parts.append('<textarea spellcheck="true" aria-label="%s">%s</textarea>'
+    parts.append('<textarea name="draft" spellcheck="true" aria-label="%s">%s</textarea>'
                  % (esc(label), html.escape(block.get("body", ""), quote=False)))
     parts.append("</section>")
     return "\n".join(parts)
@@ -755,8 +755,12 @@ class Assets:
         except OSError:
             fresh = False
         if not fresh:
-            os.makedirs(self.folder, exist_ok=True)
-            shutil.copy2(path, copy)
+            # A file that is unreadable, or gone since the stat, reads as missing.
+            try:
+                os.makedirs(self.folder, exist_ok=True)
+                shutil.copy2(path, copy)
+            except OSError:
+                return None
         self.used.add(name)
         asset = {"src": "%s%s?v=%d" % (self.prefix, urllib.parse.quote(name), int(st.st_mtime))}
         size = image_size(path) if kind == "image" else None
