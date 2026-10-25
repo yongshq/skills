@@ -73,3 +73,13 @@ test('re-rendering an edited file badges the section and adds a rail entry', () 
   assert.equal(history.length, 2);
   assert.equal(readFileSync(join(result.dir, 'source.md'), 'utf8'), v2);
 });
+
+test('duplicate headings are tracked apart by id', () => {
+  const before = parseDocument('# T\n\n## Notes\n\none\n\n## Notes\n\ntwo\n');
+  const first = diffSections(before, parseDocument('# T\n\n## Notes\n\none edited\n\n## Notes\n\ntwo\n'));
+  assert.deepEqual(first.changed.map((s) => s.id), ['notes']);
+  const second = diffSections(before, parseDocument('# T\n\n## Notes\n\none\n\n## Notes\n\ntwo edited\n'));
+  assert.deepEqual(second.changed.map((s) => s.id), ['notes-2']);
+  const badges = badgesFrom(appendHistory([{ at: 'x', first: true, changed: [], added: [], removed: [] }], second, '2026-10-25T12:00:00.000Z'));
+  assert.deepEqual([...badges.keys()], ['notes-2']);
+});

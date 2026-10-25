@@ -64,7 +64,13 @@ Plain markdown works. These conventions map onto the fixed component set:
 - Checklists: `- [x] done item` and `- [ ] pending item`; the card shows a
   "3 of 5 done" count.
 - Tables, code blocks, links, and images as usual. Image paths are relative to
-  the markdown file; local images are copied beside the page.
+  the markdown file (absolute paths work too); local images and videos (png,
+  jpg, jpeg, gif, webp, avif, svg, mp4, webm, mov) are copied beside the page.
+  A video file in image syntax, `![Demo](clip.mp4)`, shows as a video player.
+  Any other local file is never copied and shows as a short note instead.
+- Links may point to `http(s):`, `mailto:`, `tel:`, a `#section` anchor, or a
+  relative path. A link or image with any other scheme (`javascript:`,
+  `data:`, `file:`, and so on) shows as plain text.
 - Before and after: a fenced block with the language `compare`, two lines of
   `image-path | caption`.
 
@@ -79,7 +85,8 @@ Anything else renders as plain prose. Raw HTML is shown as text, not rendered.
 
 ## The timeline
 
-Keep a `## Timeline` section (or `## Log`) as a list, one line per event:
+Keep a `## Timeline` section (or `## Log`; if a file has both, their entries
+are merged) as a list, one line per event:
 
 ```
 ## Timeline
@@ -90,7 +97,9 @@ Keep a `## Timeline` section (or `## Log`) as a list, one line per event:
 
 - The time is optional. Newest first or oldest first both work; the rail always
   shows them in chronological order. Pick one order per file and stick to it.
-- This section appears in the floating rail, not in the page body.
+- The list appears in the floating rail, not in the page body. Anything in
+  that section that is not a list (a paragraph, a table) stays in the body as a
+  normal card.
 - An entry links to a section when it names that section's heading or contains a
   link like `[Tasks](#tasks)`.
 - Add a line whenever something meaningful happens, using the current local date
@@ -102,21 +111,35 @@ Changed sections get an "Updated" or "New" badge until the next change.
 
 ## Run it
 
+The renderer is `bin/loupe` inside the folder that holds this `loupe.md` (the
+skill folder). It is not on `PATH`, so call it by that path. It needs Node 22
+or newer, and its one dependency installed once:
+
 ```
-loupe render <file.md>
+pnpm install --dir <skill folder>
+<skill folder>/bin/loupe render <file.md>
 ```
+
+If it exits with `dependencies missing`, run the install line it prints, then
+render again.
 
 What it prints tells you what happened:
 
 - `refreshed 1 open tab`: the page was already open; it reloaded itself in place
   and kept its scroll position. Nothing new was opened.
 - `opened in <browser>`: no tab was showing this page, so one was opened.
-- `warning: the loupe server could not start`: the page was still written and
-  opened once as a local file, but it will not refresh itself.
+- `warning: the loupe server could not start`: the page was still written as a
+  local file, but it will not refresh itself. The file is opened only the first
+  time; later renders print its `file://` URL instead. A line before the
+  warning says why, for example another program holding the port (then set
+  `LOUPE_PORT` to a free port).
 
 Then tell the user, in one line, what changed and the page URL. Other commands:
 `loupe list` (pages, their source files, open tabs), `loupe stop` (stop the
-local page server). Use `--no-open` when a browser must not be opened.
+local page server). Flags for `render`: `--no-open` never opens a browser tab
+(use it when a browser must not be opened); `--open` always opens one, even
+when a tab is already showing the page or the local file was opened before
+(use it when the user closed the tab and wants it back).
 
 ## Do not
 

@@ -19,10 +19,18 @@ function badgeHtml(badge) {
   return `<span class="badge badge-${badge.kind}" title="${label} ${escapeHtml(when)}">${label}</span>`;
 }
 
+// The heading links to its own card, unless it holds a link already: anchors
+// cannot nest, so that heading gets a separate small # link instead.
+function headingBlock(section) {
+  if (!/<a\s/.test(section.headingHtml)) return `<h2><a href="#${section.id}">${section.headingHtml}</a></h2>`;
+  const label = `Link to ${escapeHtml(section.heading)}`;
+  return `<h2 class="has-link">${section.headingHtml}</h2><a class="self-link" href="#${section.id}" aria-label="${label}">#</a>`;
+}
+
 function cardHtml(section, badge) {
   const head = section.id === 'intro'
     ? (badge ? `<div class="card-head">${badgeHtml(badge)}</div>` : '')
-    : `<div class="card-head"><h2><a href="#${section.id}">${section.headingHtml}</a></h2>${badgeHtml(badge)}</div>`;
+    : `<div class="card-head">${headingBlock(section)}${badgeHtml(badge)}</div>`;
   const label = section.id === 'intro' ? ' aria-label="Introduction"' : '';
   return `<section class="card" id="${section.id}"${label}>${head}<div class="prose">${section.html}</div></section>`;
 }
@@ -42,7 +50,8 @@ function entryHtml(entry, titles) {
       .join('. ');
     return `<li class="entry entry-change"${target}>${time}<div class="entry-text">${text}</div></li>`;
   }
-  const jump = entry.target
+  // No second link when the entry text already links its section.
+  const jump = entry.target && !entry.html.includes(`href="#${entry.target}"`)
     ? ` <a class="entry-jump" href="#${entry.target}">${escapeHtml(titles.get(entry.target))}</a>`
     : '';
   return `<li class="entry entry-log"${target}>${time}<div class="entry-text">${entry.html}${jump}</div></li>`;

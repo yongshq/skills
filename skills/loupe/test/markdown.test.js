@@ -139,3 +139,71 @@ test('the timeline section is pulled out of the body', () => {
   assert.equal(log.sections.length, 0);
   assert.equal(log.timelineItems.length, 1);
 });
+
+test('links keep only http(s), mailto, tel, anchors, and relative paths', () => {
+  const kept = html('[w](https://example.com) [m](mailto:a@b.c) [t](tel:+15550100) [s](#section) [r](notes/plan.md) [u](../up.md)');
+  for (const href of ['https://example.com', 'mailto:a@b.c', 'tel:+15550100', '#section', 'notes/plan.md', '../up.md']) {
+    assert.match(kept, new RegExp(`href="${href.replace(/[.+]/g, '\\$&')}"`));
+  }
+  const bad = [
+    "[js](javascript:document.title='x')",
+    '[caps](JAVASCRIPT:alert(1))',
+    '[ent](jav&#x61;script:alert(1))',
+    '[dec](javascript&#58;alert(1))',
+    '[data](data:text/html,hi)',
+    '[vb](vbscript:msgbox)',
+    '[file](file:///etc/hosts)',
+    '[spaced]( javascript:alert(1))',
+  ].join(' ');
+  const out = html(bad);
+  assert.doesNotMatch(out, /<a /);
+  assert.match(out, /js caps ent dec data vb file spaced/);
+});
+
+test('autolinks and reference links with a bad scheme render as text', () => {
+  const auto = html('<javascript:alert(1)> and <https://example.com>');
+  assert.match(auto, /^<p>javascript:alert\(1\) and <a target="_blank"/);
+  const ref = html('[bad][r] and [good][g]\n\n[r]: javascript:alert(1)\n[g]: https://example.com');
+  assert.match(ref, /<p>bad and <a target="_blank" rel="noopener noreferrer" href="https:\/\/example.com">good<\/a><\/p>/);
+  const sub = parseDocument('# T\n\n[x](javascript:alert(1)) sub\n');
+  assert.equal(sub.subtitleHtml, 'x sub');
+});
+
+test('images with a bad scheme render as their alt text, never reaching the resolver', () => {
+  const seen = [];
+  const resolveAsset = (href) => {
+    seen.push(href);
+    return href;
+  };
+  const out = html('![shot](data:image/png;base64,AAAA) ![run](javascript:alert(1)) ![](file:///etc/hosts) ![ok](https://example.com/a.png)', { resolveAsset });
+  assert.doesNotMatch(out, /src="(?:data|javascript|file):/);
+  assert.match(out, /^<p>shot run file:\/\/\/etc\/hosts <img src="https:\/\/example.com\/a.png"/);
+  assert.deepEqual(seen, ['https://example.com/a.png']);
+});
+
+test('resolver sizes, notes, and videos', () => {
+  const resolveAsset = (href) => {
+    if (href === 'a.png') return { src: 'assets/a.png', width: 640, height: 480 };
+    if (href === 'clip.mp4') return { src: 'assets/clip.mp4' };
+    return { note: 'Not an image or video, so not copied' };
+  };
+  const out = html('![A](a.png) ![Demo](clip.mp4) ![K](keys.txt)', { resolveAsset });
+  assert.match(out, /<img src="assets\/a.png" alt="A" width="640" height="480" loading="lazy">/);
+  assert.match(out, /<video src="assets\/clip.mp4" aria-label="Demo" controls preload="metadata"><\/video>/);
+  assert.match(out, /<span class="image-missing">Not an image or video, so not copied: keys.txt<\/span>/);
+});
+
+test('Timeline and Log both feed the rail; non-list content stays a card', () => {
+  const doc = parseDocument(
+    '# T\n\n## Work\n\nx\n\n## Timeline\n\nKept as prose.\n\n- 2026-10-25 | t1\n\n## Log\n\n- 2026-10-24 | l1\n',
+  );
+  assert.deepEqual(doc.timelineItems, ['2026-10-25 | t1', '2026-10-24 | l1']);
+  assert.deepEqual(doc.sections.map((s) => s.heading), ['Work', 'Timeline']);
+  assert.match(doc.sections[1].html, /Kept as prose/);
+  assert.doesNotMatch(doc.sections[1].html, /t1/);
+});
+
+test('sections are keyed by their unique id', () => {
+  const doc = parseDocument('# T\n\n## Notes\n\na\n\n## Notes\n\nb\n');
+  assert.deepEqual(doc.sections.map((s) => s.key), ['notes', 'notes-2']);
+});

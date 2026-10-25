@@ -35,5 +35,8 @@ If it exits with `dependencies missing`, run the install it prints
 skill is installed somewhere other than `~/.claude/skills/loupe/`, use
 `bin/loupe` from this skill's folder instead.
 
+Add `--open` to force a new tab (for example after the user closed it), or
+`--no-open` when no browser may be opened.
+
 Use `Write`/`Edit` to update the markdown and `Bash` to run `loupe render`.
 Never write or edit the generated HTML.

@@ -8,6 +8,11 @@ const STATUSES = ['done', 'active', 'blocked', 'todo'];
 const CALLOUTS = { NOTE: 'note', WARN: 'warn', WARNING: 'warn', DONE: 'done' };
 const CALLOUT_LABELS = { note: 'Note', warn: 'Warning', done: 'Done' };
 const TIMELINE_HEADINGS = /^(timeline|log)$/i;
+const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
+const SAFE_SCHEMES = /^(?:https?|mailto|tel):/i;
+const IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.svg'];
+const VIDEO_EXTS = ['.mp4', '.webm', '.mov'];
+const NAMED_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 
 export function escapeHtml(value) {
   return String(value)
@@ -16,6 +21,36 @@ export function escapeHtml(value) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+function decodeEntities(text) {
+  return text.replace(/&(?:#(\d+)|#x([0-9a-f]+)|([a-z]+));/gi, (whole, dec, hex, name) => {
+    if (name) return NAMED_ENTITIES[name.toLowerCase()] ?? whole;
+    const code = Number.parseInt(dec ?? hex, dec ? 10 : 16);
+    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+  });
+}
+
+// The href exactly as the browser will see it once escaped into an attribute,
+// or null when its scheme is not http(s), mailto, or tel. Anchors and relative
+// paths have no scheme and pass.
+export function safeUrl(href) {
+  if (href == null) return null;
+  let url;
+  try {
+    url = encodeURI(decodeEntities(String(href)).trim()).replace(/%25/g, '%');
+  } catch {
+    return null;
+  }
+  return SCHEME.test(url) && !SAFE_SCHEMES.test(url) ? null : url;
+}
+
+// 'image', 'video', or null, by the extension of the path part of a URL.
+export function mediaKind(href) {
+  const path = String(href).replace(/[?#].*$/, '').toLowerCase();
+  if (IMAGE_EXTS.some((ext) => path.endsWith(ext))) return 'image';
+  if (VIDEO_EXTS.some((ext) => path.endsWith(ext))) return 'video';
+  return null;
 }
 
 // YAML-ish: flat `key: value` lines between --- fences at the very top.
@@ -138,13 +173,24 @@ export function createMarkdown({ resolveAsset = (href) => href } = {}) {
 
   const inlineMd = (text) => marked.parseInline(text);
 
+  // The resolver returns null (missing), a src string, or { src, width,
+  // height } for a local copy, or { note } for a path it will not copy.
   const imageTag = (href, alt, title) => {
-    const src = resolveAsset(href);
-    if (!src) {
+    const url = safeUrl(href);
+    if (!url) return escapeHtml(alt || href);
+    const asset = resolveAsset(url);
+    if (!asset) {
       return `<span class="image-missing">Image not found: ${escapeHtml(href)}</span>`;
     }
+    const { src, width, height, note } = typeof asset === 'string' ? { src: asset } : asset;
+    if (note) return `<span class="image-missing">${escapeHtml(note)}: ${escapeHtml(href)}</span>`;
     const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
-    return `<img src="${escapeHtml(src)}" alt="${escapeHtml(alt)}"${titleAttr} loading="lazy">`;
+    const size = width && height ? ` width="${width}" height="${height}"` : '';
+    if (mediaKind(url) === 'video') {
+      const label = alt ? ` aria-label="${escapeHtml(alt)}"` : '';
+      return `<video src="${escapeHtml(src)}"${label}${titleAttr}${size} controls preload="metadata"></video>`;
+    }
+    return `<img src="${escapeHtml(src)}" alt="${escapeHtml(alt)}"${titleAttr}${size} loading="lazy">`;
   };
 
   marked.use({
@@ -193,11 +239,15 @@ export function createMarkdown({ resolveAsset = (href) => href } = {}) {
       image({ href, title, text }) {
         return imageTag(href, text, title);
       },
-      link(token) {
-        const out = base.link.call(this, token);
-        return /^https?:/i.test(token.href)
-          ? out.replace(/^<a /, '<a target="_blank" rel="noopener noreferrer" ')
-          : out;
+      // Covers inline, reference, and autolinks alike: a disallowed scheme
+      // leaves only the link text.
+      link({ href, title, tokens }) {
+        const text = this.parser.parseInline(tokens);
+        const url = safeUrl(href);
+        if (!url) return text;
+        const external = /^https?:/i.test(url) ? ' target="_blank" rel="noopener noreferrer"' : '';
+        const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
+        return `<a${external} href="${escapeHtml(url)}"${titleAttr}>${text}</a>`;
       },
     },
   });
@@ -225,8 +275,9 @@ export function hashText(text) {
   return createHash('sha256').update(text.replace(/[ \t]+$/gm, '').trim()).digest('hex').slice(0, 16);
 }
 
-// Splits the document into header, intro, one section per H2, and the
-// timeline section (kept apart so it shows in the rail, not the body).
+// Splits the document into header, intro, and one section per H2. Lists under
+// `## Timeline` and `## Log` go to the rail; anything else under those
+// headings stays a normal card.
 export function parseDocument(source, md = createMarkdown(), { fallbackTitle = 'Untitled' } = {}) {
   const { meta, body } = splitFrontmatter(source);
   const tokens = md.lex(body);
@@ -235,8 +286,7 @@ export function parseDocument(source, md = createMarkdown(), { fallbackTitle = '
   let title = meta.title || '';
   let subtitleHtml = meta.subtitle ? md.inline(meta.subtitle) : '';
   const intro = [];
-  const sections = [];
-  let timeline = null;
+  let sections = [];
   let current = null;
   let sawTitle = false;
   let awaitingSubtitle = false;
@@ -251,12 +301,8 @@ export function parseDocument(source, md = createMarkdown(), { fallbackTitle = '
     if (token.type === 'heading' && token.depth === 2) {
       awaitingSubtitle = false;
       const heading = plainText(token.tokens);
-      current = { heading, headingTokens: token.tokens, tokens: [], raw: '' };
-      if (TIMELINE_HEADINGS.test(heading)) {
-        timeline = timeline || current;
-      } else {
-        sections.push(current);
-      }
+      current = { heading, headingTokens: token.tokens, tokens: [], raw: '', timeline: TIMELINE_HEADINGS.test(heading) };
+      sections.push(current);
       continue;
     }
     if (awaitingSubtitle && token.type === 'space') continue;
@@ -273,6 +319,14 @@ export function parseDocument(source, md = createMarkdown(), { fallbackTitle = '
       intro.push(token);
     }
   }
+
+  const timelineItems = [];
+  for (const section of sections.filter((s) => s.timeline)) {
+    timelineItems.push(...listItemsOf(section.tokens));
+    section.tokens = section.tokens.filter((t) => t.type !== 'list');
+    section.raw = section.tokens.map((t) => t.raw).join('');
+  }
+  sections = sections.filter((s) => !s.timeline || s.tokens.some((t) => t.type !== 'space'));
 
   const used = new Set(['intro', 'timeline']);
   const uniqueId = (text) => {
@@ -292,16 +346,19 @@ export function parseDocument(source, md = createMarkdown(), { fallbackTitle = '
     intro: intro.some((t) => t.type !== 'space')
       ? { id: 'intro', key: 'intro', heading: 'Introduction', html: md.parse(intro, links), hash: hashText(introRaw) }
       : null,
-    sections: sections.map((s) => ({
-      id: uniqueId(s.heading),
-      key: s.heading.toLowerCase(),
-      heading: s.heading,
-      headingHtml: md.parse([{ type: 'paragraph', tokens: s.headingTokens, raw: '', text: '' }], links)
-        .replace(/^<p>|<\/p>\n?$/g, ''),
-      html: md.parse(s.tokens, links),
-      hash: hashText(s.raw),
-    })),
-    timelineItems: timeline ? listItemsOf(timeline.tokens) : [],
+    sections: sections.map((s) => {
+      const id = uniqueId(s.heading);
+      return {
+        id,
+        key: id,
+        heading: s.heading,
+        headingHtml: md.parse([{ type: 'paragraph', tokens: s.headingTokens, raw: '', text: '' }], links)
+          .replace(/^<p>|<\/p>\n?$/g, ''),
+        html: md.parse(s.tokens, links),
+        hash: hashText(s.raw),
+      };
+    }),
+    timelineItems,
   };
 }
 

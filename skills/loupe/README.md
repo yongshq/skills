@@ -31,6 +31,7 @@ extensions and renderer overrides on top. `node_modules/` is gitignored.
 
 ```sh
 bin/loupe render <file.md> [--no-open]   # render, then refresh the open tab or open one
+bin/loupe render <file.md> --open        # same, but always open a tab too
 bin/loupe serve [--port <n>]             # run the page server in the foreground
 bin/loupe list                           # pages, source files, open tab counts
 bin/loupe stop                           # stop the page server
@@ -49,13 +50,18 @@ Environment:
 - **Pages.** Each markdown file gets a stable slug: its readable name plus a
   short hash of its absolute path. The page is written to
   `~/.loupe/pages/<slug>/index.html` with all CSS and JS inline (no CDN). Local
-  images are copied into `assets/` beside it.
+  images and videos (by extension: png jpg jpeg gif webp avif svg mp4 webm mov)
+  are copied into `assets/` beside it, from wherever they are on disk; images
+  get their pixel size so the layout does not shift as they load. Other local
+  files are never copied. Links and images with a scheme other than `http(s)`,
+  `mailto`, or `tel` render as plain text.
 - **Change tracking.** A snapshot of the markdown is kept as `source.md` beside
-  the page. Each render compares sections (by H2 heading) with that snapshot;
+  the page. Each render compares sections (by H2 id: `notes`, `notes-2`) with that snapshot;
   changed and new sections get a badge, and an entry goes into `history.json`
   (capped at 50; renders that changed nothing are not recorded).
-- **Timeline rail.** Entries from the markdown's `## Timeline` (or `## Log`)
-  section, merged with the change entries, oldest first. Docked on wide screens
+- **Timeline rail.** List entries from the markdown's `## Timeline` and `## Log`
+  sections, merged with the change entries, oldest first. Non-list content in
+  those sections stays in the body as a card. Docked on wide screens
   and collapsible, a drawer at tablet widths, a bottom sheet on phones. The
   All / Log / Changes filter and the collapsed state are remembered per browser.
 - **Live refresh.** `render` starts `loupe serve` detached if it is not running
@@ -67,11 +73,19 @@ Environment:
   A tab that is mid-reload is waited for briefly so it is not mistaken for a
   closed one.
 - **Fallback.** If the server cannot start, the page is still written and opened
-  once as a `file://` URL, with a warning; it will not refresh itself.
+  once as a `file://` URL, with a warning; it will not refresh itself. Later
+  renders print the URL instead of opening it again; `--open` reopens it. If
+  `LOUPE_PORT` is held by a program that is not loupe, render says so and falls
+  back at once instead of trying to start a server there.
+- **Scroll restore.** Before a live reload the tab saves which card the reader
+  is in and how far into it, then returns there after the reload, and again as
+  images and videos above finish loading, until the reader scrolls.
 
 Limits worth knowing: a browser that puts background tabs to sleep drops their
-connection, so the next render opens a fresh tab. Section matching is by heading
-text, so renaming a heading reads as one section removed and one added.
+connection, so the next render opens a fresh tab. Section matching is by the id
+made from the heading text, so renaming a heading reads as one section removed
+and one added. Videos are served whole (no range requests), so seeking in a
+long video may not work.
 
 ## Markdown conventions
 

@@ -1,6 +1,7 @@
 // loupe render | serve | list | stop
 import { spawn } from 'node:child_process';
 import { readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { connect } from 'node:net';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { systemOpener } from './open.js';
@@ -13,7 +14,9 @@ const BIN = fileURLToPath(new URL('../bin/loupe', import.meta.url));
 const START_TIMEOUT_MS = 4000;
 
 const USAGE = `usage:
-  loupe render <file.md> [--no-open]   render, then refresh the open tab or open one
+  loupe render <file.md> [--no-open | --open]
+                                       render, then refresh the open tab or open one;
+                                       --no-open never opens a tab, --open always does
   loupe serve [--port <n>]             run the page server in the foreground
   loupe list                           rendered pages and their open tabs
   loupe stop                           stop the page server
@@ -58,12 +61,36 @@ export async function runningServer(home) {
   return null;
 }
 
-export async function ensureServer({ home, env = process.env }) {
+// Whether anything at all accepts a connection on the port.
+function portAnswers(port, timeout = 500) {
+  return new Promise((done) => {
+    const socket = connect({ host: '127.0.0.1', port });
+    const finish = (answered) => {
+      socket.destroy();
+      done(answered);
+    };
+    socket.setTimeout(timeout, () => finish(false));
+    socket.once('connect', () => finish(true));
+    socket.once('error', () => finish(false));
+  });
+}
+
+export async function ensureServer({ home, env = process.env, log = console.log }) {
   const running = await runningServer(home);
   if (running) return running;
   const port = configuredPort(env);
   const squatter = await probe(port);
-  if (squatter) return squatter.home === home ? squatter : null;
+  if (squatter) {
+    if (squatter.home === home) return squatter;
+    log(`loupe: port ${port} is used by a loupe server for ${squatter.home}; set LOUPE_PORT to a free port`);
+    return null;
+  }
+  // Something that is not loupe holds the port: a server started now could
+  // never bind it, so fall back at once instead of waiting it out.
+  if (await portAnswers(port)) {
+    log(`loupe: port ${port} is in use by another program, not a loupe server; set LOUPE_PORT to a free port`);
+    return null;
+  }
   const child = spawn(process.execPath, [BIN, 'serve', '--port', String(port)], {
     detached: true,
     stdio: 'ignore',
@@ -80,17 +107,19 @@ export async function ensureServer({ home, env = process.env }) {
 }
 
 // After a render: refresh the tab that already shows the page, or open one.
+// `forceOpen` opens a tab even when one is showing the page or the file://
+// fallback was opened before.
 export async function deliver(
   result,
-  { home, env = process.env, opener, noOpen = false, log = console.log, ensure = ensureServer },
+  { home, env = process.env, opener, noOpen = false, forceOpen = false, log = console.log, ensure = ensureServer },
 ) {
-  const server = await ensure({ home, env });
+  const server = await ensure({ home, env, log });
   if (!server) {
     const metaFile = join(result.dir, 'meta.json');
     const meta = readJson(metaFile) ?? {};
     const fileUrl = pathToFileURL(result.indexFile).href;
     log(`warning: the loupe server could not start, so this page will not refresh itself`);
-    if (noOpen || meta.fileOpened) {
+    if (!forceOpen && (noOpen || meta.fileOpened)) {
       log(`page: ${fileUrl}`);
       return { mode: 'file', url: fileUrl, opened: false };
     }
@@ -108,9 +137,9 @@ export async function deliver(
   }
   if (clients > 0) {
     log(`refreshed ${clients} open tab${clients === 1 ? '' : 's'}: ${url}`);
-    return { mode: 'refreshed', url, clients };
+    if (!forceOpen) return { mode: 'refreshed', url, clients };
   }
-  if (noOpen) {
+  if (noOpen && !forceOpen) {
     log(`no open tab (--no-open): ${url}`);
     return { mode: 'skipped', url, clients };
   }
@@ -214,7 +243,7 @@ export async function main(argv, { env = process.env, opener = systemOpener({ en
       return 1;
     }
     console.log(`rendered ${result.source}\n  ${describe(result.diff)}\n  file ${join(pageDir(home, result.slug), 'index.html')}`);
-    await deliver(result, { home, env, opener, noOpen: flags.has('--no-open') });
+    await deliver(result, { home, env, opener, noOpen: flags.has('--no-open'), forceOpen: flags.has('--open') });
     return 0;
   }
   if (command === 'serve') {

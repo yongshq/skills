@@ -19,6 +19,9 @@ const TYPES = {
   '.webp': 'image/webp',
   '.avif': 'image/avif',
   '.svg': 'image/svg+xml',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mov': 'video/quicktime',
 };
 const SLUG = /^[a-z0-9][a-z0-9-]*$/;
 const HEARTBEAT_MS = 20000;

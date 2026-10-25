@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { get } from 'node:http';
+import { createServer, get } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { deliver, runningServer } from '../src/cli.js';
+import { deliver, ensureServer, runningServer } from '../src/cli.js';
 import { serverFile } from '../src/paths.js';
 import { renderFile } from '../src/render.js';
 import { createLoupeServer } from '../src/server.js';
@@ -142,4 +142,38 @@ test('a stale server.json is detected and removed', async () => {
   assert.equal(await runningServer(staleHome), null);
   assert.equal(existsSync(serverFile(staleHome)), false);
   assert.equal((await runningServer(home)).port, port);
+});
+
+test('a port held by something that is not loupe falls back at once, with the reason', async () => {
+  const squatter = createServer((req, res) => res.end('not loupe'));
+  await new Promise((done) => squatter.listen(0, '127.0.0.1', done));
+  const busy = squatter.address().port;
+  const lines = [];
+  const started = Date.now();
+  const server = await ensureServer({ home: join(dir, 'squatted-home'), env: { LOUPE_PORT: String(busy) }, log: (line) => lines.push(line) });
+  const took = Date.now() - started;
+  await new Promise((done) => squatter.close(done));
+  assert.equal(server, null);
+  assert.ok(took < 1500, `took ${took}ms`);
+  assert.ok(lines.some((line) => line.includes(`port ${busy} is in use by another program`)), lines.join('\n'));
+});
+
+test('--open reopens the file:// fallback and opens a tab beside a live one', async () => {
+  const { result } = page('forced-offline');
+  const { calls, opener } = spyOpener();
+  const offline = { home, opener, log: quiet, ensure: async () => null };
+  await deliver(result, offline);
+  const again = await deliver(result, { ...offline, forceOpen: true });
+  assert.equal(again.opened, true);
+  assert.equal(calls.length, 2);
+
+  const live = page('forced-live').result;
+  const tab = await connect(live.slug);
+  const spy = spyOpener();
+  const outcome = await deliver(live, { home, opener: spy.opener, log: quiet, forceOpen: true });
+  assert.equal(outcome.mode, 'opened');
+  assert.deepEqual(spy.calls, [`http://127.0.0.1:${port}/${live.slug}/`]);
+  await new Promise((done) => setTimeout(done, 50));
+  assert.match(tab.data, /event: reload\n/);
+  tab.close();
 });

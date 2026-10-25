@@ -77,7 +77,21 @@
     if (entry) jump(entry.dataset.target);
   });
 
-  // Put the reader back where they were before a live reload.
+  // Where the reader is: the last card whose top has scrolled past the top of
+  // the viewport, and how far into it. Pixels from the top alone go wrong
+  // when images above have not loaded yet.
+  const position = () => {
+    let card = null;
+    for (const section of document.querySelectorAll('main > section[id]')) {
+      if (section.getBoundingClientRect().top > 1) break;
+      card = section;
+    }
+    const offset = card ? -card.getBoundingClientRect().top : 0;
+    return { id: card ? card.id : null, offset, y: window.scrollY, rail: railBody.scrollTop };
+  };
+
+  // Put the reader back where they were before a live reload, and again each
+  // time an image or video above them finishes loading, until they scroll.
   if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
   const saved = read('sessionStorage', SCROLL_KEY);
   drop('sessionStorage', SCROLL_KEY);
@@ -85,9 +99,25 @@
   if (saved) {
     try {
       const pos = JSON.parse(saved);
-      window.scrollTo(0, pos.y || 0);
+      const restore = () => {
+        const card = pos.id && document.getElementById(pos.id);
+        const y = card ? card.getBoundingClientRect().top + window.scrollY + pos.offset : pos.y || 0;
+        window.scrollTo(0, y);
+      };
+      restore();
       railBody.scrollTop = pos.rail || 0;
       restored = true;
+      const settle = () => restore();
+      const stop = () => {
+        document.removeEventListener('load', settle, true);
+        document.removeEventListener('loadedmetadata', settle, true);
+        window.removeEventListener('load', settle);
+        ['wheel', 'touchstart', 'keydown', 'pointerdown'].forEach((type) => window.removeEventListener(type, stop));
+      };
+      document.addEventListener('load', settle, true);
+      document.addEventListener('loadedmetadata', settle, true);
+      window.addEventListener('load', settle);
+      ['wheel', 'touchstart', 'keydown', 'pointerdown'].forEach((type) => window.addEventListener(type, stop, { passive: true }));
     } catch { /* ignore a malformed entry */ }
   }
   if (!restored) railBody.scrollTop = railBody.scrollHeight;
@@ -97,7 +127,7 @@
   events.addEventListener('open', () => { root.dataset.live = 'on'; });
   events.addEventListener('error', () => { root.dataset.live = 'off'; });
   events.addEventListener('reload', () => {
-    write('sessionStorage', SCROLL_KEY, JSON.stringify({ y: window.scrollY, rail: railBody.scrollTop }));
+    write('sessionStorage', SCROLL_KEY, JSON.stringify(position()));
     events.close();
     location.reload();
   });

@@ -5,7 +5,8 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, wr
 import { homedir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path';
 import { appendHistory, badgesFrom, diffSections } from './diff.js';
-import { createMarkdown, parseDocument } from './markdown.js';
+import { imageSize } from './imagesize.js';
+import { createMarkdown, mediaKind, parseDocument } from './markdown.js';
 import { buildPage } from './page.js';
 import { canonicalPath, pageDir, slugFor } from './paths.js';
 import { buildRail } from './timeline.js';
@@ -18,13 +19,24 @@ function readJson(file, fallback) {
   }
 }
 
-// Local images are copied next to the page so it works over http and file://.
-function assetResolver(sourceDir, assetsDir) {
+function decodePath(path) {
+  try {
+    return decodeURI(path);
+  } catch {
+    return path;
+  }
+}
+
+// Local images and videos are copied next to the page so it works over http
+// and file://. Any other local file is never copied, wherever it lives.
+export function assetResolver(sourceDir, assetsDir) {
   const copied = new Map();
   return (href) => {
     if (!href) return null;
     if (/^(?:[a-z][a-z0-9+.-]*:|#|\/\/)/i.test(href)) return href;
-    const clean = decodeURI(href.replace(/[?#].*$/, ''));
+    const clean = decodePath(href.replace(/[?#].*$/, ''));
+    const kind = mediaKind(clean);
+    if (!kind) return { note: 'Not an image or video, so not copied' };
     const file = isAbsolute(clean) ? clean : resolve(sourceDir, clean);
     if (copied.has(file)) return copied.get(file);
     let ok = false;
@@ -38,9 +50,9 @@ function assetResolver(sourceDir, assetsDir) {
     const name = `${hash}-${basename(file).replace(/[^\w.-]+/g, '_')}`;
     mkdirSync(assetsDir, { recursive: true });
     copyFileSync(file, join(assetsDir, name));
-    const url = `assets/${encodeURIComponent(name)}`;
-    copied.set(file, url);
-    return url;
+    const asset = { src: `assets/${encodeURIComponent(name)}`, ...(kind === 'image' ? imageSize(file) : null) };
+    copied.set(file, asset);
+    return asset;
   };
 }
 
