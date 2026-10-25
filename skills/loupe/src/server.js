@@ -29,30 +29,39 @@ const HEARTBEAT_MS = 20000;
 // in that gap waits briefly for it to reconnect instead of opening a new tab.
 const RECONNECT_GRACE_MS = 4000;
 const RECONNECT_WAIT_MS = 2500;
-// Copied images and videos come from wherever the markdown pointed, so one
-// opened as a document (an SVG in a new tab) must not run script on this
-// origin, where it could read every other page.
-const ASSET_HEADERS = {
-  'content-security-policy': "script-src 'none'; sandbox",
-  'x-content-type-options': 'nosniff',
-};
+// Every file but the page itself comes from wherever the markdown pointed (or
+// is a snapshot of it), so one opened as a document (an SVG in a new tab) must
+// not run script on this origin, where it could read every other page. Videos
+// and raster images run no script anyway and skip the sandbox, which would
+// stop a video opened on its own from loading.
+const NO_SCRIPT = { 'content-security-policy': "script-src 'none'", 'x-content-type-options': 'nosniff' };
+const SANDBOXED = { 'content-security-policy': "script-src 'none'; sandbox", 'x-content-type-options': 'nosniff' };
+
+export function fileHeaders(type) {
+  const inert = type.startsWith('video/') || (type.startsWith('image/') && type !== TYPES['.svg']);
+  return inert ? NO_SCRIPT : SANDBOXED;
+}
+
 export const UNSATISFIABLE = Symbol('unsatisfiable');
 
 // `bytes=a-b`, `bytes=a-`, or `bytes=-n` as inclusive offsets, null when
-// there is no usable Range (serve it whole), or UNSATISFIABLE for a byte
-// range this file cannot meet. Multiple ranges are served whole.
+// there is no usable Range (serve it whole), or UNSATISFIABLE for a valid
+// range this file cannot meet. A malformed range and multiple ranges are
+// ignored and served whole, as RFC 9110 allows.
 export function byteRange(header, size) {
   if (!header) return null;
   const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
-  if (!match) return /^bytes=[^,]*$/.test(header.trim()) ? UNSATISFIABLE : null;
+  if (!match) return null;
   const [, first, last] = match;
   let start;
   let end;
   if (first === '') {
-    if (last === '' || Number(last) === 0) return UNSATISFIABLE;
+    if (last === '') return null;
+    if (Number(last) === 0) return UNSATISFIABLE;
     start = Math.max(0, size - Number(last));
     end = size - 1;
   } else {
+    if (last !== '' && Number(last) < Number(first)) return null;
     start = Number(first);
     end = last === '' ? size - 1 : Math.min(Number(last), size - 1);
   }
@@ -161,15 +170,18 @@ export function createLoupeServer({ home, onStop = () => {} }) {
     } catch {
       return sendJson(res, 404, { error: 'not found' });
     }
+    const type = TYPES[extname(file).toLowerCase()] ?? 'application/octet-stream';
+    // Decided by the exact path, not by a folder name, so `ASSETS/` on a
+    // case-insensitive disk still gets the asset headers.
     const headers = {
-      'content-type': TYPES[extname(file).toLowerCase()] ?? 'application/octet-stream',
+      'content-type': type,
       'cache-control': 'no-store',
       'accept-ranges': 'bytes',
-      ...(file.startsWith(join(base, 'assets') + sep) ? ASSET_HEADERS : null),
+      ...(file === join(base, 'index.html') ? null : fileHeaders(type)),
     };
     const range = byteRange(req.headers.range, size);
     if (range === UNSATISFIABLE) {
-      res.writeHead(416, { ...headers, 'content-range': `bytes */${size}` });
+      res.writeHead(416, { ...headers, 'content-range': `bytes */${size}`, 'content-length': 0 });
       return res.end();
     }
     const { start, end } = range ?? { start: 0, end: size - 1 };

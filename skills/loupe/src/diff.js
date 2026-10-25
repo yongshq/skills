@@ -8,11 +8,13 @@ function bodySections(doc) {
 
 const ref = (s) => ({ key: s.id, id: s.id, title: s.heading });
 
-// A section matches an old one with the same heading and content first, so a
-// duplicate heading inserted above an untouched section reads as added, not
-// as the old one updated. What is left matches by unique id (`notes`,
-// `notes-2`), which comes from the heading text, so a rename reads as removed
-// plus added and duplicate headings stay apart.
+// A section matches an old one with the same heading, content and id first,
+// so identical duplicates (two placeholder `Notes`) stay paired in place. Then
+// the same heading and content at another id, so a duplicate heading inserted
+// above an untouched section reads as added, not as the old one updated. What
+// is left matches by unique id (`notes`, `notes-2`), which comes from the
+// heading text, so a rename reads as removed plus added and duplicate
+// headings stay apart.
 export function diffSections(prev, next) {
   if (!prev) return { first: true, changed: [], added: [], removed: [] };
   const before = bodySections(prev);
@@ -28,6 +30,7 @@ export function diffSections(prev, next) {
       taken.add(old);
     }
   };
+  pair((a, b) => a.heading === b.heading && a.hash === b.hash && a.id === b.id);
   pair((a, b) => a.heading === b.heading && a.hash === b.hash);
   pair((a, b) => a.id === b.id);
   const changed = [];

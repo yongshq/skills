@@ -84,6 +84,20 @@ test('duplicate headings are tracked apart by id', () => {
   assert.deepEqual([...badges.keys()], ['notes-2']);
 });
 
+test('editing one of two identical duplicates reads as that one changed', () => {
+  const before = parseDocument('# T\n\n## Notes\n\nTBD\n\n## Notes\n\nTBD\n');
+  const first = diffSections(before, parseDocument('# T\n\n## Notes\n\nReal notes\n\n## Notes\n\nTBD\n'));
+  assert.deepEqual(first.changed.map((s) => s.id), ['notes']);
+  assert.deepEqual(first.added, []);
+  assert.deepEqual(first.removed, []);
+  const second = diffSections(before, parseDocument('# T\n\n## Notes\n\nTBD\n\n## Notes\n\nReal notes\n'));
+  assert.deepEqual(second.changed.map((s) => s.id), ['notes-2']);
+  assert.deepEqual(second.added, []);
+  assert.deepEqual(second.removed, []);
+  const same = diffSections(before, parseDocument('# T\n\n## Notes\n\nTBD\n\n## Notes\n\nTBD\n'));
+  assert.deepEqual([same.changed, same.added, same.removed], [[], [], []]);
+});
+
 test('a duplicate heading inserted above an untouched one reads as added', () => {
   const before = parseDocument('# T\n\n## Intro2\n\nhello\n\n## Notes\n\nold notes\n');
   const after = parseDocument('# T\n\n## Notes\n\nbrand new notes\n\n## Intro2\n\nhello\n\n## Notes\n\nold notes\n');
