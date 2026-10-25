@@ -1,155 +1,310 @@
 # Loupe: show the work as a page
 
-Loupe turns a markdown file into one consistent HTML page in the browser, with a
-floating timeline of what happened and what changed. You write and update the
-markdown; the `loupe` renderer makes the HTML. Running it again on the same file
-refreshes the tab that is already open instead of opening another one.
+A loupe is the magnifier you hold over a proof before approving it. This method
+is that: agent output put in front of the user as one local HTML page in their
+browser, instead of left in terminal scrollback.
+
+The page is built from a fixed set of components by `loupe.py`, so every page
+looks the same. It is a plain file on disk: no server, no network, no CDN.
+Rendering the same source again rewrites the page, and a tab already showing it
+reloads itself within about two seconds. Pages from a Markdown file carry a
+floating **timeline** of their dated sections.
 
 ## When to loupe
 
-Apply this when the user says "loupe it", "loupe this", "show it in loupe", or
-asks to see the current work, plan, status, or log as a page in the browser.
+Apply this when the user says "loupe it", "loupe this", "put this in loupe",
+"show me", "open that in the browser", or asks to see the plan, status, log or
+a draft as a page.
+
+Without being asked, two things earn a page:
+
+1. **Drafts.** Text the user will send or paste somewhere else (a message, an
+   email, a ticket comment, a reply to a client), where they are the last check.
+2. **Working detail they need to read properly.** The plan for the task in
+   hand, an investigation writeup, findings, options weighed against each
+   other. Anything with real structure that the terminal flattens.
+
+What does not earn one: ordinary answers, short explanations, code changes, a
+status line, a single sentence. A page the user has to switch to is worse than
+a paragraph already in front of them. Rough line: one short draft, or under a
+screen of prose, stays in the terminal.
 
 ## Never hand-write the page
 
-Do not write, edit, or patch loupe HTML yourself, and do not style anything
-inline. The renderer owns every visual decision so that every page uses the same
-components. If something does not look right, change the markdown, not the
-output. If a component is missing, render it as plain prose and say so.
+Do not write, edit or patch loupe HTML, and do not style anything inline. The
+renderer owns every visual decision. If something looks wrong, change the
+source, not the output; the next render overwrites the page anyway. If a
+component is missing, write it as plain prose and say so.
 
-## Which markdown file
+## Two kinds of source
 
-1. If the work already lives in a markdown file (a plan, a status note, a log, a
-   README section the user pointed at), loupe that file.
+- **A Markdown file** (preferred). The page is a view of the file, so the work
+  lives in one place. It gets the timeline, the facts card, the Waiting on you
+  card, draft cards and everything below.
+- **A JSON payload**: a list of blocks, for a quick one-off page (a set of
+  drafts, a comparison). No timeline. Schema further down.
+
+### Which Markdown file
+
+1. If the work already lives in a Markdown file (a plan, a status note, a log,
+   a file the user pointed at), loupe that file.
 2. If the user names a file, use it.
-3. Otherwise create one at `~/.loupe/notes/<kebab-topic>.md` and keep using that
-   same file for the same topic. The page is keyed to the file's path, so a new
-   file means a new page and a new tab.
+3. Otherwise create one at `~/.loupe/notes/<kebab-topic>.md` and keep using it
+   for the same topic.
 
-Update the file in place each time. Do not copy it to a new name per change: the
-same path is what lets loupe refresh the open tab and track what changed.
-
-## How to write it
-
-Plain markdown works. These conventions map onto the fixed component set:
-
-- `# Title`, then one paragraph: the page title and the subtitle under it.
-- Optional frontmatter at the very top overrides them:
-
-  ```
-  ---
-  title: Garden shed rebuild
-  subtitle: Weekend project
-  date: 2026-10-25
-  ---
-  ```
-
-- `## Heading`: each H2 becomes a section card. Keep headings stable; a renamed
-  heading counts as one section removed and another added.
-- Stat tiles: a fenced block with the language `stats`, one tile per line,
-  `value | label`, with an optional third part as a small note.
-
-  ````
-  ```stats
-  14 of 20 | boards cut | 70 percent
-  3 days | on site
-  ```
-  ````
-
-- Callouts: `> [!NOTE]`, `> [!WARN]`, or `> [!DONE]` on the first line of a
-  quote, with an optional title after the marker, then the quoted body.
-- Status pills: `[status: done]`, `[status: active]`, `[status: blocked]`,
-  `[status: todo]`, anywhere inline: in text, headings, table cells, timeline
-  lines.
-- Checklists: `- [x] done item` and `- [ ] pending item`; the card shows a
-  "3 of 5 done" count.
-- Tables, code blocks, links, and images as usual. Image paths are relative to
-  the markdown file (absolute paths work too); local images and videos (png,
-  jpg, jpeg, gif, webp, avif, svg, mp4, webm, mov) are copied beside the page.
-  A video file in image syntax, `![Demo](clip.mp4)`, shows as a video player.
-  Any other local file is never copied and shows as a short note instead.
-- Links may point to `http(s):`, `mailto:`, `tel:`, a `#section` anchor, or a
-  relative path. A link or image with any other scheme (`javascript:`,
-  `data:`, `file:`, and so on) shows as plain text.
-- Before and after: a fenced block with the language `compare`, two lines of
-  `image-path | caption`.
-
-  ````
-  ```compare
-  shots/before.png | Before: old header
-  shots/after.png | After: new header
-  ```
-  ````
-
-Anything else renders as plain prose. Raw HTML is shown as text, not rendered.
-
-## The timeline
-
-Keep a `## Timeline` section (or `## Log`; if a file has both, their entries
-are merged) as a list, one line per event:
-
-```
-## Timeline
-
-- 2026-10-25 14:10 | Framed the walls, see Tasks [status: done]
-- 2026-10-24 | Poured the footing
-```
-
-- The time is optional. Newest first or oldest first both work; the rail always
-  shows them in chronological order. Pick one order per file and stick to it.
-- The list appears in the floating rail, not in the page body. Anything in
-  that section that is not a list (a paragraph, a table) stays in the body as a
-  normal card.
-- An entry links to a section when it names that section's heading or contains a
-  link like `[Tasks](#tasks)`.
-- Add a line whenever something meaningful happens, using the current local date
-  and time.
-
-Loupe adds its own entries too: each render compares the file with the previous
-render by section and records "Updated: ...", "Added: ...", "Removed: ...".
-Changed sections get an "Updated" or "New" badge until the next change.
+Update the file in place each time. The page is keyed to the file's absolute
+path, so one file is one page and one tab; a copy under a new name is a new
+page and a new tab.
 
 ## Run it
 
-The renderer is `bin/loupe` inside the folder that holds this `loupe.md` (the
-skill folder). It is not on `PATH`, so call it by that path. It needs Node 22
-or newer, and its one dependency installed once:
+The renderer is `loupe.py` in the folder that holds this file (the skill
+folder). It needs Python 3.9 or newer and nothing else.
 
 ```
-pnpm install --dir <skill folder>
-<skill folder>/bin/loupe render <file.md>
+python3 <skill folder>/loupe.py <file.md>            # render a Markdown file
+python3 <skill folder>/loupe.py <file.md> --open     # and show it
+python3 <skill folder>/loupe.py payload.json --open  # a JSON payload
 ```
 
-If it exits with `dependencies missing`, run the install line it prints, then
-render again.
+It prints the page's path, then one line saying what happened:
 
-What it prints tells you what happened:
+- `written, not opened`: the page exists; nothing was shown.
+- `updated in place; the open tab refreshes within ~2s`: a tab is showing it.
+- `opened in <browser>`: a new tab was opened.
+- `tab already open ... brought it forward`: the debug browser already had a
+  tab for this page, so it was brought to the front instead of opened again.
 
-- `refreshed 1 open tab`: the page was already open; it reloaded itself in place
-  and kept its scroll position. Nothing new was opened.
-- `opened in <browser>`: no tab was showing this page, so one was opened.
-- `warning: the loupe server could not start`: the page was still written as a
-  local file, but it will not refresh itself. The file is opened only the first
-  time; later renders print its `file://` URL instead. A line before the
-  warning says why, for example another program holding the port (then set
-  `LOUPE_PORT` to a free port).
+Then tell the user, in one line, what is on the page and what changed. Do not
+also paste the content into the terminal: that defeats the point of the page.
 
-Then tell the user, in one line, what changed and the page URL. Other commands:
-`loupe list` (pages, their source files, open tabs, and the browser pages open
-in), `loupe stop` (stop the local page server). Flags for `render`: `--no-open` never opens a browser tab
-(use it when a browser must not be opened); `--open` always opens one, even
-when a tab is already showing the page or the local file was opened before
-(use it when the user closed the tab and wants it back).
+### Never open a browser the user did not ask for
 
-Pages open in Microsoft Edge Dev on macOS when it is installed, else Microsoft
-Edge, else the system default browser; on other systems, the system default.
-To pick another, set `LOUPE_BROWSER`, or put `{"browser": "<app or command>"}`
-in `~/.loupe/config.json` (the environment variable wins). `loupe list` shows
-which browser will be used and why.
+The script does not launch a browser unless you pass `--open`.
+
+- **The user asked to see it** in the message you are answering ("loupe it",
+  "show me", "open it in the browser"): pass `--open`.
+- **You decided a page was worth building** on your own: no `--open`. Write it,
+  give the path in one line, and let them open it.
+- **A page already open**: no flag needed; it reloads itself.
+
+When in doubt, leave it closed. An unopened page costs nothing; a window
+stealing focus mid-thought does.
+
+### Flags
+
+| Situation | Flag |
+|---|---|
+| Revising a page whose tab is open | none; it hot-reloads |
+| First render, and the user asked to see it | `--open` |
+| The user closed the tab and wants it back | `--force-open` |
+| A page that should live at a path of its own | `--out PATH` |
+| A file whose name does not end in `.md` | `--from FILE` |
+| Two pages from one session at once (JSON only) | `--channel <name>` |
+| Migrating an old JSON page into Markdown | `--extract PAGE` |
+| Which browser opens pages, and why | `--which-browser` |
+| Copy the tab group extension for loading | `--install-extension` |
+
+A Markdown page's channel is derived from the file's path; a JSON page's
+channel is the agent session (from `CLAUDE_CODE_SESSION_ID`, else `session`),
+so parallel sessions never overwrite each other. Revise, do not republish: a
+change to an open page is a re-render of the same source, said in one line.
+
+`--out PATH` writes the page there instead and behaves the same way otherwise;
+its version marker, state and assets go in a hidden `.loupe/` folder beside it.
+Pass it from the very first render, or the user gets two pages of one thing.
+
+### Which browser, and the tab check
+
+On macOS a page opens with `open -a "Microsoft Edge Dev"` when
+`Microsoft Edge Dev.app` is in `/Applications` or `~/Applications`, else
+`Microsoft Edge`, else the system default (`open`). The app is named on every
+open, so the system default browser is never changed. Override it with the
+`LOUPE_BROWSER` environment variable, or `{"browser": "<app>"}` in
+`~/.loupe/config.json` (the variable wins).
+
+On WSL the page opens in Windows Chrome, into the debug profile
+(`LOUPE_PROFILE_DIR`, else `%USERPROFILE%\ChromeDebug`) when the debug Chrome
+is listening on its port, so agents can see it. On plain Linux, Chrome or
+Chromium, else `xdg-open`.
+
+Before opening, `--open` asks the debug browser for its tabs through its
+DevTools HTTP endpoint, `http://127.0.0.1:<port>/json/list` (port
+`LOUPE_DEBUG_PORT`, default 9222 on macOS, 9223 under WSL). If the page is
+already open there, that tab is brought forward and nothing new opens; if it is
+not, the page opens (and it says the tab was closed when the state file
+thought otherwise). When the port does not answer, the state file is trusted:
+if it says a tab is open, nothing opens, and it says so. Trusting it can be
+wrong one way only: if the user closed the tab, nothing appears. Believe them
+over the state file and use `--force-open`.
+
+### The tab group extension (optional, the user's step)
+
+Browsers have no command line flag for tab groups; only an extension can make
+one. `extension/` is a small Chromium extension (Edge and Chrome alike) that
+moves every page opened with the `#loupe` marker into one window, in one tab
+group titled "Loupe Artifacts", and closes a duplicate tab of the same page.
+Without it, pages open as ordinary tabs. Loading it is the user's step; never
+drive their browser.
+
+1. `python3 <skill folder>/loupe.py --install-extension` copies it to
+   `~/.loupe/extension` (on WSL, `%LOCALAPPDATA%\loupe\extension`) and prints
+   the folder.
+2. Open `edge://extensions` (`chrome://extensions` in Chrome) and turn on
+   **Developer mode**.
+3. **Load unpacked**, and pick the folder from step 1.
+4. In the extension's **Details**, turn on **Allow access to file URLs**.
+
+After a change to `extension/`, rerun step 1 and press the extension's reload
+icon.
+
+### What a reload does to the user's edits
+
+Draft boxes are editable, and an edit is never discarded: if any draft has
+been changed, a new version shows a **Reload** prompt in the corner instead of
+reloading under the user. With nothing edited it reloads silently and keeps
+the scroll position. Edits live only in that tab; nothing is written back to
+disk, so if you need the final wording, ask the user to paste it back.
+
+### Where pages live
+
+Everything is under `~/.loupe` (`LOUPE_HOME` moves it): pages in
+`~/.loupe/pages/<channel>.html`, beside a `.ver.js` version marker, a
+`.state.json` and an `.assets/` folder of copied images and videos. A page not
+rewritten for 14 days is deleted whole. `~/.loupe/config.json` holds the
+browser choice.
+
+## Writing the Markdown
+
+Plain Markdown works. These conventions map onto the components:
+
+| In the file | On the page |
+|---|---|
+| `# Garden shed rebuild` | The page title. Without one, a frontmatter `title:`, else the file name. YAML frontmatter is otherwise dropped. |
+| Leading `**Key:** value` lines, before anything else | A facts card. A `**Status:**` that opens with `READY`, `BLOCKED` or `WAITING` becomes a banner across its top: green, red, grey. |
+| `## Waiting on you`, right after the facts | A card under the facts, off the timeline: the user's own manual steps, numbered, the first one not `[done]` marked now. |
+| `## 2026-10-05 Ordered the timber`, or `## Ordered the timber 2026-10-05 (agent)` | A **dated section**: it gets an anchor and a timeline entry. The date may come first or after the event. |
+| `## 2026-10-05 14:10 Framed the walls` | A dated section with its time, shown as written. |
+| `## Detail`, or any heading that names no day | An ordinary section, no timeline entry. |
+| ```` ```draft label="To the supplier" meta="Email" note="One line on intent" ```` ... ```` ``` ```` | An editable draft card with Copy. The body is literal text, exactly as it will be sent. |
+| `gate="After steps 1-2"` on a draft fence | A "Do first" banner on the draft card, linking back to Waiting on you, and its Copy marked gated. |
+| ```` ```sent label="To the supplier" meta="Email" ```` ... ```` ``` ```` | A read-only record of a message already sent, with a Sent badge. Turn a `draft` fence into `sent` once it has gone out. |
+| ```` ```stats ```` with lines `14 of 20 \| boards cut \| 70 percent` | Stat tiles: value, label, optional note. |
+| ```` ```compare ```` with two lines `shots/before.png \| Before: old header` | Before and after, side by side (stacked on a phone). Captions default to Before and After. |
+| `![Alt text](shots/after.png)` | An image. A video file the same way, `![Demo](clip.mp4)`, shows as a player. |
+| ```` ```text ```` or a bare fence | Prose, boxed with its own Copy, wrapped in the draft font. |
+| Any other fence | Code, boxed, with its own Copy. |
+| `<!-- ... -->` | Dropped (guidance for the writer). |
+
+Images and videos: paths are relative to the Markdown file's folder (absolute
+paths and `~/` work too). Local images and videos (png, jpg, jpeg, gif, webp,
+avif, svg, mp4, webm, mov) are copied beside the page, so it shows them from
+anywhere; a changed file is copied again and the open tab reloads. Any other
+local file is never copied and shows as a short note; a missing one says so.
+`http` and `https` image URLs are used as they are.
+
+Links become anchors only for `http`, `https`, `mailto`, `#section`, and paths
+starting `/`, `./` or `../`. Anything else, and any image with another scheme
+(`data:`, `file:`, `javascript:`), shows as plain text. Raw HTML is shown as
+text, never rendered.
+
+Other supported Markdown: `###` and deeper headings, paragraphs, nested lists,
+GFM pipe tables, blockquotes, horizontal rules, inline `code`, **bold**,
+*italic*, ~~strike~~. Anything else renders as literal text.
+
+### The timeline
+
+Every `##` heading that names a day (the first valid ISO date in it; a date
+after "since" does not count) is a dated section. The timeline lists them in
+date order, page order within a day, each day's date written once with the
+newest day saying how long ago it was; hovering an entry shows its full label,
+weekday and age, and hovering a date shows the full date with any times. The
+section being read is marked. Clicking an entry scrolls there and briefly
+highlights it. On a wide window it is a rail beside the page; narrower, a
+sticky bar under the header that expands on click.
+
+The entry is the heading without its date, the separator that joined it, or a
+closing "(agent)": `## Round 3 - 2026-09-29: retry` reads "Round 3: retry".
+
+Keep dated sections in one direction: oldest first, newest last (append new
+ones at the end), or newest first throughout. A file that mixes them is
+refused with the headings named, and nothing is written; move the sections
+into order and render again. `--force` renders as is, with the warning; it is
+for the user, never for an agent. Undated sections are not checked.
+
+Add a dated section whenever something meaningful happens, using the current
+local date (and time, if it helps).
+
+### Waiting on you
+
+Only the manual work the user must do before a draft can go out: a change in
+some admin screen, a DNS edit, a query to run. Sending a draft and waiting on
+someone else are not steps: the drafts say what goes out, and a `WAITING`
+Status says who it waits on. Omit the section when nothing manual is owed.
+One ordered list, in the order to do it, each item opening with its tag:
+
+```markdown
+## Waiting on you
+1. [you] Site settings: switch the theme back, save.
+2. [you] Run the two backfill calls (detail in the 09:12 section).
+3. [done] Root cause found, kept for context.
+```
+
+`[you]` is a step the user owes (amber; an untagged step reads as `[you]`),
+`[done]` is finished (green, struck through). Lines indented under an item
+stay with it. Give a draft that depends on these steps a matching `gate`.
+A `[send]` or `[wait: <who>]` step is left out of the card.
+
+### A ticket key in the title
+
+If the title names a ticket key (`# ABC-123 Fix the login`) and
+`LOUPE_TICKET_URL` is set (for example `https://example.atlassian.net/browse/`),
+the key links to the ticket, with a copy button. Without it, nothing is linked.
+
+## The JSON payload
+
+Top level: `title`, `subtitle` (one line of context), `blocks` (rendered top
+to bottom). Only `blocks` is required; a bare list is taken as the blocks. For
+anything longer than a few lines, build it with a script and a JSON library
+rather than by hand. Relative image paths read from the JSON file's folder.
+
+| `type` | Keys | Renders |
+|---|---|---|
+| `draft` (the default) | `label`, `meta`, `note`, `gate`, `body` | An editable box with Copy. `body` is literal text, no Markdown. One recipient per block, in send order. |
+| `doc` | `body` (Markdown), `label`, `meta`, `copyable` | Prose; a card with a label, flowing text without one. |
+| `steps` | `items` of `{title, detail, status}` or strings, `label` | The plan. `status`: `done`, `now`, `blocked`, `skip`, `next`. |
+| `facts` | `items` of `["Key", "value"]` or `{key, value}`, `label` | A key/value card; values take inline Markdown. |
+| `stats` | `items` of `[value, label, note]` or `{value, label, note}`, `label` | Stat tiles. |
+| `compare` | `items` of `[src, caption]` or `{src, caption}`, `label` | Before and after. |
+| `image`, `video`, `media` | `src`, `caption`, `alt`, `label` | One image or video with its caption. |
+| `graph` | `nodes` of `{id, title, rows, group}`, `edges` of `{from, to, card, label}`, `label` | A pannable diagram; layout is computed, never give coordinates. |
+| `note` | `body` | A muted aside. |
+
+A plan page reads well as `facts` for the context, an unlabelled `doc` for what
+and why, `steps` for the plan, and a closing `doc` for the decisions made on
+the user's behalf and what still needs their answer.
+
+`--extract PAGE` prints best-effort Markdown recovered from a page rendered
+from JSON, to move it into a Markdown file (and so get the timeline). It
+writes nothing; review the result and merge it by hand.
 
 ## Do not
 
-- Do not write a new markdown file per update; update the same one.
-- Do not put secrets or credentials in the markdown: the page is served on
-  localhost and kept under `~/.loupe/pages`.
+- Do not write a new Markdown file per update; update the same one.
+- Do not put secrets or credentials in the source; pages sit under `~/.loupe`.
 - Do not publish the page anywhere. Loupe is local only.
+- Do not use em dashes or en dashes in page text if the user's rules forbid
+  them in your writing; page text is your writing too.
+
+## Extending it
+
+Blocks dispatch on `type` through `RENDERERS` in `loupe.py`: write a
+`render_<type>` function, register it, add its CSS, and document it here. A
+heavy component's CSS and JS reach only the pages that use it (`GRAPH_CSS`,
+`MEDIA_CSS`, `TIMELINE_CSS` are the precedents). `markdown.py` is a small,
+dependency-free Markdown subset that escapes its input before parsing; extend
+it there rather than reaching for a library, since the page must render with no
+network. Hot reload loads a sibling `.ver.js` as a script every 1.5 seconds
+(a `file://` page may load a script beside it but may not `fetch` it), and the
+version is a digest of the rendered page. Tests: `python3 -m unittest discover
+-s <skill folder>/tests`.

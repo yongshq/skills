@@ -25,7 +25,7 @@ Claude Code plugin.
 | `parallel-work` | `/parallel-work <task>` | Starts parallel work — creates a fresh `type/kebab-name` branch in an isolated linked git worktree before touching any files, sets it up (deps, env), and hands off. |
 | `finance-audit` | `/finance-audit <target>` | Audits a money-handling app as an accounting/consumer-finance expert — is every number *true* (identity, integer money, interest, date buckets, idempotent recurrence), and does the model survive a real household's year? Ranked findings with triggering scenarios; never edits source. |
 | `handoff` | `/handoff` · `/handoff list` · `/handoff resume` | Writes a cross-session handoff richer than `/compact` — goal, files, decisions, dead ends, next steps — anchored to a base commit so a later session can *measure* whether the work already landed instead of redoing it. Lists every handoff with its drift; prunes old ones. |
-| `loupe` | `/loupe` · "loupe it" | Renders a markdown work file as one consistent HTML page in the browser: section cards, stat tiles, callouts, checklists, status pills, before/after, and a floating timeline of progress and changes. Re-rendering refreshes the already-open tab instead of opening a new one. Needs `pnpm install --dir skills/loupe` once. |
+| `loupe` | `/loupe` · "loupe it" | Renders a markdown work file (or a JSON block list) as one consistent HTML page in the browser: a floating timeline of its dated sections, editable draft boxes with copy buttons, facts, stat tiles, before/after images, and video. Re-rendering refreshes the already-open tab instead of opening a new one; on macOS pages open in Microsoft Edge Dev. Python 3 standard library only, no install. |
 
 ## Install
 

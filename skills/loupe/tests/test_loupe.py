@@ -1,0 +1,2469 @@
+"""Tests for loupe: pages rendered from Markdown and from JSON payloads, the
+browser choice and tab check, and --extract.
+
+Run: python3 -m unittest discover -s skills/loupe/tests -v
+
+Standard library only. The timeline itself is built in the browser: the
+headless tests at the bottom run it in a Chromium browser when one is found
+(LOUPE_TEST_BROWSER, a Chrome or Chromium install, or Windows Chrome from
+WSL), and skip otherwise. The extension trace needs node, and skips without.
+"""
+
+import contextlib
+import datetime
+import html
+import http.client
+import io
+import itertools
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import struct
+import tempfile
+import threading
+import unittest
+import zlib
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+SKILL = os.path.dirname(HERE)
+sys.path.insert(0, SKILL)
+import extract  # noqa: E402
+import loupe  # noqa: E402
+import markdown  # noqa: E402
+
+# A ticket link only when LOUPE_TICKET_URL says where to; tests that want one
+# set it, and nothing depends on the caller's environment.
+TRACKER = "https://tracker.example.com/browse/"
+loupe.TICKET_URL = ""
+
+
+def with_tracker(test):
+    saved, loupe.TICKET_URL = loupe.TICKET_URL, TRACKER
+    test.addCleanup(setattr, loupe, "TICKET_URL", saved)
+
+
+NOTES = """# ABC-1042 Shed roof photos
+
+**Outcome:** Asked the supplier 2026-09-29 (roofing).
+**Last updated:** 2026-10-05
+
+<!-- Guidance for the writer, not for the page. -->
+
+## Detail
+
+What the job was. *Undated*, so not on the timeline.
+
+## 2026-10-05 Follow-up drafted
+
+Nothing new from the supplier.
+
+```draft label="Follow-up to the supplier" meta="Email" note="Add the order number yourself."
+Hello, do we have a delivery date for the ABC-1042 order?
+```
+
+## 2026-09-29 Asked the supplier (roofing)
+
+- Out of stock, so ask.
+
+```text
+<!-- kept: comments inside code are content -->
+```
+
+## 2026-10-01: Relayed the answer, message 819692
+
+```draft label="Reply to the client"
+Hello,
+
+**not bold**, <b>not html</b>
+```
+
+## Investigation 2026-09-28 (agent)
+
+Date last, still a dated section.
+
+## 2026-10-01 Relayed the answer, message 819692
+"""
+
+
+def quiet(fn, *args, **kwargs):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        result = fn(*args, **kwargs)
+    return result, out.getvalue(), err.getvalue()
+
+
+def sections(page):
+    return re.findall(r'<section class="note-sec"([^>]*)>', page)
+
+
+COPY_CODE = ('<button class="code-copy" data-copy="code" type="button" '
+             'aria-label="Copy code">Copy</button>')
+
+
+def block(pre, prose=False):
+    """A fenced code block as markdown.render emits it: the <pre> and its copy
+    button. A prose fence (text or no language) carries is-prose."""
+    return '<div class="code-block%s">%s%s</div>' % (" is-prose" if prose else "", pre, COPY_CODE)
+
+
+unittest.TestCase.longMessage = False
+
+
+class FromNotes(unittest.TestCase):
+    def setUp(self):
+        with_tracker(self)
+        (self.page, _), _, self.err = quiet(loupe.build_notes, NOTES)
+
+    def test_dated_headings_become_anchored_timeline_sections(self):
+        self.assertEqual(sections(self.page), [
+            ' id="detail"',
+            ' id="2026-10-05-follow-up-drafted" data-date="2026-10-05"'
+            ' data-event="Follow-up drafted"',
+            ' id="2026-09-29-asked-the-supplier-roofing" data-date="2026-09-29"'
+            ' data-event="Asked the supplier (roofing)"',
+            ' id="2026-10-01-relayed-the-answer-message-819692" data-date="2026-10-01"'
+            ' data-event="Relayed the answer, message 819692"',
+            ' id="2026-09-28-investigation" data-date="2026-09-28" data-event="Investigation"',
+            ' id="2026-10-01-relayed-the-answer-message-819692-2" data-date="2026-10-01"'
+            ' data-event="Relayed the answer, message 819692"',
+        ])
+
+    def test_the_page_header_is_pinned_on_ticket_pages_only(self):
+        sticky = re.compile(r"header\.page \{\s*position: sticky; top: 0;")
+        self.assertRegex(self.page, sticky)
+        self.assertIn('<header class="page">', self.page)
+        self.assertIn("top: var(--loupe-head, 0px)", self.page)
+        self.assertIn("setProperty('--loupe-head'", self.page)
+        page, _ = loupe.build({"title": "Plan", "blocks": [{"type": "doc", "body": "x"}]})
+        self.assertNotRegex(page, sticky)
+
+    def test_section_heading_and_body_render_as_markdown(self):
+        self.assertIn("<h3>2026-10-05 Follow-up drafted</h3>", self.page)
+        self.assertIn("<em>Undated</em>", self.page)
+        self.assertIn("<li>Out of stock, so ask.</li>", self.page)
+
+    def test_draft_fences_become_draft_cards(self):
+        self.assertIn('<span class="label">Follow-up to the supplier</span>'
+                      '<span class="meta">Email</span>', self.page)
+        self.assertIn('<p class="note-inline">Add the order number yourself.</p>', self.page)
+        self.assertIn(">Hello, do we have a delivery date for the "
+                      "ABC-1042 order?</textarea>", self.page)
+        # Draft bodies are literal: no Markdown, and HTML stays escaped text.
+        self.assertIn("**not bold**, &lt;b&gt;not html&lt;/b&gt;</textarea>", self.page)
+        self.assertEqual(self.page.count("<textarea"), 2)
+        self.assertIn("<kbd>Ctrl</kbd>+<kbd>Enter</kbd>", self.page)
+
+    def test_other_fences_stay_code_and_keep_their_comments(self):
+        self.assertIn('<pre><code class="lang-text">&lt;!-- kept: comments inside code are '
+                      "content --&gt;</code></pre>", self.page)
+        self.assertNotIn("Guidance for the writer", self.page)
+
+    def test_a_draft_fence_inside_a_longer_code_fence_is_code(self):
+        _, _, secs = loupe.parse_notes('# ABC-1\n\n## x\n\n````text\n```draft label="no"\n'
+                                       "body\n```\n````\n")
+        self.assertEqual([p[0] for p in secs[1]["parts"]], ["md"])
+        self.assertIn('```draft label="no"', secs[1]["parts"][0][1])
+
+    def test_a_draft_body_may_hold_a_shorter_fence(self):
+        _, _, secs = loupe.parse_notes("# ABC-1\n\n````draft label=\"d\"\nsee ```x```\n```\n"
+                                       "still body\n````\n")
+        self.assertEqual(secs[0]["parts"], [("draft", {"label": "d"},
+                                             "see ```x```\n```\nstill body")])
+
+    def test_a_draft_fence_may_carry_backticks_in_its_attributes(self):
+        md = ('# ABC-1\n\n## 2026-10-01 Reply\n\n```draft label="x" note="Type the `@team` mention"\n'
+              "Hello\n```\n\n## 2026-10-03 Later\n\ntext\n")
+        (page, _), _, err = quiet(loupe.build_notes, md)
+        self.assertEqual(err, "")
+        self.assertEqual(page.count("<textarea"), 1)
+        self.assertIn('<p class="note-inline">Type the `@team` mention</p>', page)
+        self.assertEqual(re.findall(r'data-event="([^"]*)"', page), ["Reply", "Later"])
+        self.assertNotIn("<pre>", page)
+
+    def test_leading_bold_keys_become_a_facts_card(self):
+        self.assertIn("<dt>Outcome</dt><dd>Asked the supplier 2026-09-29 (roofing).</dd>",
+                      self.page)
+        self.assertIn("<dt>Last updated</dt>", self.page)
+
+    def test_header_links_the_ticket(self):
+        self.assertIn('<h1>ABC-1042 Shed roof <span class="head-last">photos<button', self.page)
+        self.assertIn('<a href="https://tracker.example.com/browse/ABC-1042"', self.page)
+        self.assertEqual(self.err, "")
+
+    def test_header_copies_the_title_and_the_ticket_link(self):
+        self.assertEqual(re.findall(r'<button class="head-copy" data-copy data-raw="([^"]*)"', self.page),
+                         ["ABC-1042 Shed roof photos",
+                          "https://tracker.example.com/browse/ABC-1042"])
+        # The link's button sits between the key and the time stamp.
+        self.assertRegex(self.page, r'>ABC-1042</a><button class="head-copy"[^>]*>'
+                                    r'<svg class="icon-copy".*?</svg></button>, ')
+        # An icon each, no word: the label and tooltip say what it copies.
+        self.assertNotRegex(self.page, r'class="head-copy"[^>]*>Copy</button>')
+        # Each says what it copies, not just "Copy", to a screen reader.
+        self.assertEqual(re.findall(r'class="head-copy"[^>]*aria-label="([^"]*)"', self.page),
+                         ["Copy title", "Copy ticket link"])
+        # The tab title stays the bare title.
+        self.assertIn("<title>ABC-1042 Shed roof photos</title>", self.page)
+        page, _ = loupe.build({"title": "ABC-1 Plan", "blocks": [{"type": "doc", "body": "x"}]})
+        self.assertNotIn("head-copy", page)
+
+    def test_header_copy_raw_is_the_title_as_written(self):
+        (page, _), _, _ = quiet(loupe.build_notes, '# ABC-7 "Q&A" <fix>\n')
+        self.assertIn('data-raw="ABC-7 &quot;Q&amp;A&quot; &lt;fix&gt;"', page)
+
+    def test_no_ticket_key_no_link_copy(self):
+        (page, _), _, _ = quiet(loupe.build_notes, "# Notes\n\n## 2026-10-05 x\n")
+        self.assertEqual(re.findall(r'class="head-copy" data-copy data-raw="([^"]*)"', page), ["Notes"])
+        self.assertNotIn("tracker.example.com", page)
+
+    def test_without_a_ticket_url_a_key_is_not_linked(self):
+        loupe.TICKET_URL = ""
+        (page, _), _, err = quiet(loupe.build_notes, NOTES)
+        self.assertEqual(err, "")
+        self.assertNotIn("<a href=", page.split("</header>")[0])
+        self.assertEqual(re.findall(r'class="head-copy" data-copy data-raw="([^"]*)"', page),
+                         ["ABC-1042 Shed roof photos"])
+
+    def test_timeline_runtime_is_on_the_page(self):
+        self.assertIn('id = \'loupe-timeline\'', self.page)
+        self.assertIn("document.querySelectorAll('.wrap [data-date][id]')", self.page)
+        self.assertIn(".tl-flash", self.page)
+        # The hash is the tab group extension's marker; the timeline must not move it.
+        self.assertNotIn("location.hash", self.page)
+
+    def test_a_title_with_no_ticket_key_is_quiet(self):
+        _, _, err = quiet(loupe.build_notes, "# Notes\n\n## 2026-10-05 x\n")
+        self.assertEqual(err, "")
+
+    def test_impossible_date_is_an_ordinary_section(self):
+        (page, _), _, _ = quiet(loupe.build_notes, "# ABC-1\n\n## 2026-02-30 Nope\n")
+        self.assertEqual(sections(page), [' id="2026-02-30-nope"'])
+
+    def test_a_comment_or_blank_line_before_the_title_keeps_title_and_facts(self):
+        for lead in ("<!-- guidance -->\n", "\n"):
+            title, facts, secs = loupe.parse_notes(lead + "# ABC-1 Title\n\n**Summary:** x\n")
+            self.assertEqual((title, facts, secs[0]["parts"]), ("ABC-1 Title", [["Summary", "x"]], []))
+
+    def test_an_empty_fact_keeps_the_facts_after_it(self):
+        _, facts, secs = loupe.parse_notes("# ABC-1\n\n**Summary:** x\n**Assignee:** \n"
+                                           "**Status:** open\n")
+        self.assertEqual(facts, [["Summary", "x"], ["Assignee", ""], ["Status", "open"]])
+        self.assertEqual(secs[0]["parts"], [])
+
+    def test_a_bold_line_without_a_colon_or_value_is_not_a_fact(self):
+        _, facts, secs = loupe.parse_notes("# ABC-1\n\n**Heads up**\n")
+        self.assertEqual((facts, secs[0]["parts"]), ([], [("md", "**Heads up**")]))
+
+    def test_a_fence_with_an_info_string_closes_where_it_renders(self):
+        md = "# ABC-1\n\n## D\n\n```bash title=x\n## not a heading\n```\n\nafter\n"
+        _, _, secs = loupe.parse_notes(md)
+        self.assertEqual([s["heading"] for s in secs[1:]], ["D"])
+        (page, _), _, _ = quiet(loupe.build_notes, md)
+        self.assertIn('<pre><code class="lang-bash">## not a heading</code></pre>', page)
+        self.assertIn("<p>after</p>", page)
+
+    def test_section_ids_never_take_the_pages_own(self):
+        (page, _), _, _ = quiet(loupe.build_notes, "# ABC-2\n\n## Loupe timeline\n\nx\n\n"
+                                                   "## Loupe banner\n\n## Graph overlay\n")
+        self.assertEqual(sections(page), [' id="loupe-timeline-2"', ' id="loupe-banner-2"',
+                                          ' id="graph-overlay-2"'])
+
+    def test_timeline_labels_are_plain_text(self):
+        (page, _), _, _ = quiet(loupe.build_notes,
+                                "# ABC-1\n\n## 2026-10-01 Fixed `foo` and **bar** [link](https://x)\n\n"
+                                "## 2026-10-02 done ##\n\n## 2026-10-03 C#\n")
+        self.assertEqual(re.findall(r'data-event="([^"]*)"', page),
+                         ["Fixed foo and bar link", "done", "C#"])
+        self.assertIn("<code>foo</code>", page)
+        # The section heading agrees with the rail: a hash run closes a heading
+        # only after a space.
+        self.assertIn("<h3>2026-10-02 done</h3>", page)
+        self.assertIn("<h3>2026-10-03 C#</h3>", page)
+
+    def test_a_dated_label_loses_the_separators_that_joined_its_date(self):
+        # Every one is a heading shape seen in real notes.
+        cases = [
+            ("Round 3 - 2026-09-29: the reconnect did save the session",
+             "Round 3: the reconnect did save the session"),
+            ("Round 2 - 2026-09-28 (agent re-investigation)", "Round 2 (agent re-investigation)"),
+            ("Round 3 (2026-10-05, re-investigation)", "Round 3 (re-investigation)"),
+            ("Confidence audit (2026-09-17, after being challenged)",
+             "Confidence audit (after being challenged)"),
+            ("Incident during the write, 2026-09-18: modules set to NULL, restored",
+             "Incident during the write: modules set to NULL, restored"),
+            ("RESOLVED via the vendor, 2026-09-21: ask 2 needs nobody",
+             "RESOLVED via the vendor: ask 2 needs nobody"),
+            ("Sent, 2026-09-21 (second round)", "Sent (second round)"),
+            ("Code check (web @ 92fad7e, main, 2026-09-11)",
+             "Code check (web @ 92fad7e, main)"),
+            ("State as of 2026-09-28", "State"),
+            ("2026-09-25 \u2014 Deadline missed, chased", "Deadline missed, chased"),
+            ("2026-09-25 \u2013 Deadline missed", "Deadline missed"),
+            ("2026-09-25 - Deadline missed", "Deadline missed"),
+            ("Round 2 - 2026-09-29 (reopened 2026-09-28)", "Round 2 (reopened 2026-09-28)"),
+            # A comma after the date still parts what it parted.
+            ("Sent 2026-09-22, kept as the record", "Sent, kept as the record"),
+            ("What happened (corrected 2026-10-02, second round)",
+             "What happened (corrected, second round)"),
+        ]
+        for heading, label in cases:
+            self.assertEqual(loupe.heading_date(heading)[1], label, heading)
+
+    def test_a_time_after_the_heading_date_is_carried_as_written(self):
+        for heading, time in [("2026-09-30 18:19 Escalated", "18:19"),
+                              ("2026-09-30 6:19 PM Replied", "18:19"),
+                              ("2026-09-30, at 12:05 am Paged", "00:05"),
+                              ("Call 2026-09-30 9:05", "09:05"),
+                              ("2026-09-30 Escalated", None),
+                              ("2026-09-30 Round 3: 10:30 retry", None),
+                              ("2026-09-30 25:00 x", None),
+                              ("2026-09-30 13:00 PM x", None)]:
+            self.assertEqual(loupe.heading_time(heading, "2026-09-30"), time, heading)
+        (page, _), _, _ = quiet(loupe.build_notes, "# ABC-1\n\n## 2026-09-30 18:19 Escalated\n\n"
+                                                   "## 2026-09-29 Investigation\n")
+        self.assertEqual(sections(page), [
+            ' id="2026-09-30-18-19-escalated" data-date="2026-09-30" data-event="18:19 Escalated"'
+            ' data-time="18:19"',
+            ' id="2026-09-29-investigation" data-date="2026-09-29" data-event="Investigation"',
+        ])
+
+    def test_a_tab_after_the_hashes_is_a_heading(self):
+        _, _, secs = loupe.parse_notes("# ABC-1\n\n##\t2026-10-01 tab\n\nx\n")
+        self.assertEqual([(s["heading"], s["date"], s["event"]) for s in secs[1:]],
+                         [("2026-10-01 tab", "2026-10-01", "tab")])
+
+    def test_a_trailing_date_is_a_dated_section(self):
+        _, _, secs = loupe.parse_notes("# ABC-1\n\n## Investigation 2026-09-29 (agent)\n\n"
+                                       "## Supplier reply 2026-09-29\n\n## 2026-09-30 Re-check (agent)\n\n"
+                                       "## What's new since 2026-09-25\n")
+        self.assertEqual([(s["date"], s["event"]) for s in secs[1:]], [
+            ("2026-09-29", "Investigation"), ("2026-09-29", "Supplier reply"),
+            ("2026-09-30", "Re-check"), (None, None)])
+
+    def test_same_notes_same_page(self):
+        (again, _), _, _ = quiet(loupe.build_notes, NOTES)
+        strip = lambda p: re.sub(r"(Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d\d \w+ \d{4}, \d\d:\d\d", "",
+                                 re.sub(r'version: "[0-9a-f]+"', "", p))
+        self.assertEqual(strip(again), strip(self.page))
+
+
+ACTIONS = """# ABC-1051 Landing pages not created
+
+**Status:** BLOCKED: your two live writes, then the reply goes out.
+**Client:** Example Homes Ltd
+
+## Waiting on you
+
+1. [done] Investigated, root cause found.
+2. [you] Site settings: re-select the theme `CLASSIC` on the home page, save.
+3. [you] Run the two backfill calls (detail in 09:12 section).
+   ```bash
+   curl -X POST backfill
+   ```
+4. Check both landing pages load on the live site.
+
+Nothing is posted until step 2 lands.
+
+## 2026-10-15 09:12 Investigation
+
+Found it.
+
+```draft label="To the client" meta="Email" gate="After steps 1-2: CMS save + backfill"
+Hello, both pages exist now.
+```
+
+```draft label="Score reply"
+Score 2.
+```
+"""
+
+
+def unstamped(page):
+    """A page without its version and stamp, which change on every build."""
+    return re.sub(r"(Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d\d \w+ \d{4}, \d\d:\d\d", "",
+                  re.sub(r'version: "[0-9a-f]+"', "", page))
+
+
+def next_rows(page):
+    return re.findall(r'<li class="(ns[^"]*)" data-tag="([^"]*)"><span class="ns-num">(\d+)</span>',
+                      page)
+
+
+class WaitingOnYou(unittest.TestCase):
+    def setUp(self):
+        (self.page, _), _, self.err = quiet(loupe.build_notes, ACTIONS)
+
+    def test_the_card_sits_right_under_the_facts_and_off_the_timeline(self):
+        facts = self.page.index('<dl class="facts">')
+        card = self.page.index('<section class="card next-steps"')
+        first_section = self.page.index('<section class="note-sec"')
+        self.assertLess(facts, card)
+        self.assertLess(card, first_section)
+        self.assertIn('<section class="card next-steps" id="waiting-on-you"'
+                      ' aria-label="Waiting on you">', self.page)
+        self.assertIn('<span class="label">Waiting on you</span>', self.page)
+        self.assertNotIn('class="note-sec" id="waiting-on-you"', self.page)
+        self.assertEqual(len(sections(self.page)), 1)
+        self.assertEqual(self.err, "")
+
+    def test_steps_are_numbered_with_a_pill_per_tag_and_the_first_open_one_is_now(self):
+        self.assertEqual(next_rows(self.page), [
+            ("ns ns-done", "done", "1"),
+            ("ns ns-you is-now", "you", "2"),
+            ("ns ns-you", "you", "3"),
+            ("ns ns-you", "you", "4"),
+        ])
+        self.assertEqual(self.page.count('<span class="ns-now">now</span>'), 1)
+        self.assertIn("re-select the theme <code>CLASSIC</code>", self.page)
+        self.assertIn('<span class="count">1 of 4 done</span>', self.page)
+
+    def test_an_indented_block_stays_with_its_step_and_loose_text_follows_the_list(self):
+        self.assertIn('<div class="step-detail"><div class="code-block"><pre><code class="lang-bash">'
+                      "curl -X POST backfill</code></pre>", self.page)
+        self.assertIn('<div class="ns-extra"><p>Nothing is posted until step 2 lands.</p></div>',
+                      self.page)
+
+    def test_the_old_next_steps_heading_renders_identically(self):
+        for heading in ("## Next steps", "## next steps:", "## WAITING ON YOU:"):
+            md = ACTIONS.replace("## Waiting on you", heading)
+            (page, _), _, err = quiet(loupe.build_notes, md)
+            self.assertEqual(unstamped(page), unstamped(self.page), heading)
+            self.assertEqual(err, "")
+
+    def test_send_and_wait_steps_are_left_out(self):
+        steps = ('4. [wait: client] confirms the pages exist.\n'
+                 '5. [send] email "To the client" (only after 1-2).\n'
+                 '6. [WAIT] supplier answers.\n7. Check both')
+        for heading in ("## Waiting on you", "## Next steps"):
+            md = ACTIONS.replace("4. Check both", steps).replace("## Waiting on you", heading)
+            (page, _), _, err = quiet(loupe.build_notes, md)
+            self.assertEqual(unstamped(page), unstamped(self.page), heading)
+            for absent in ('class="ns ns-send', 'class="ns ns-wait', 'class="ns-draft"',
+                           "confirms the pages exist"):
+                self.assertNotIn(absent, page)
+            self.assertEqual(err, "")
+
+    def test_with_no_step_of_yours_there_is_no_card_and_no_back_link(self):
+        steps = ('1. [send] email "To the client".\n2. [wait: supplier] answers.\n\n'
+                 'Nothing is posted yet.\n')
+        for heading in ("## Waiting on you", "## Next steps"):
+            md = re.sub(r"## Waiting on you\n\n.*?(?=\n## 2026)", heading + "\n\n" + steps,
+                        ACTIONS, flags=re.S)
+            (page, _), _, err = quiet(loupe.build_notes, md)
+            for absent in ('class="card next-steps"', "waiting-on-you", 'class="gate-back"',
+                           'class="ns-list"', "Nothing is posted yet", "data-tag="):
+                self.assertNotIn(absent, page, heading)
+            self.assertIn('<span class="gate-text">After steps 1-2: CMS save + backfill</span></div>',
+                          page)
+            self.assertEqual(len(sections(page)), 1)
+            self.assertEqual(err, "")
+
+    def test_an_untagged_step_is_yours(self):
+        self.assertIn('<li class="ns ns-you" data-tag="you"><span class="ns-num">4</span>'
+                      '<span class="ns-pill">you</span>', self.page)
+
+    def test_an_indented_sub_list_stays_with_its_step(self):
+        md = ("# ABC-1 x\n\n## Next steps\n\n1. [you] CMS save\n   - open the site settings\n"
+              "   - pick CLASSIC\n2. [send] email \"To the client\"\n")
+        items, extra = loupe.next_steps_items(md.split("## Next steps\n\n")[1])
+        self.assertEqual([(it["tag"], it["title"]) for it in items],
+                         [("you", "CMS save"), ("send", 'email "To the client"')])
+        self.assertEqual(items[0]["detail"], "- open the site settings\n- pick CLASSIC")
+        self.assertEqual(extra, "")
+        (page, _), _, _ = quiet(loupe.build_notes, md)
+        self.assertEqual(next_rows(page), [("ns ns-you is-now", "you", "1")])
+        self.assertIn('<span class="count">0 of 1 done</span>', page)
+        self.assertIn("<li>pick CLASSIC</li>", page)
+
+    def test_an_indented_list_keeps_its_own_indent_as_the_top(self):
+        items, _ = loupe.next_steps_items(" 1. [you] a\n    - sub\n 2. [done] b\n")
+        self.assertEqual([it["tag"] for it in items], ["you", "done"])
+        self.assertEqual(items[0]["detail"], "- sub")
+
+    def test_all_done_marks_nothing_now(self):
+        md = "# ABC-1 x\n\n## Next steps\n\n1. [done] a\n2. [DONE] b\n"
+        (page, _), _, _ = quiet(loupe.build_notes, md)
+        self.assertNotIn(" is-now", page)
+        self.assertEqual([r[1] for r in next_rows(page)], ["done", "done"])
+
+    def test_both_themes_define_the_pill_colours(self):
+        light, dark = loupe.ACTION_CSS.split("@media (prefers-color-scheme: dark)", 1)
+        for token in ("--warn:", "--warn-soft:", "--info:", "--info-soft:"):
+            self.assertIn(token, light)
+            self.assertIn(token, dark)
+
+    def test_a_page_with_no_waiting_on_you_has_none_of_it(self):
+        (page, _), _, _ = quiet(loupe.build_notes, NOTES)
+        for absent in ("next-steps", "waiting-on-you", "Waiting on you", "ns-list", "--warn",
+                       'class="state', "data-gate"):
+            self.assertNotIn(absent, page)
+
+
+class GateLinks(unittest.TestCase):
+    """A gated draft's "Do first" banner links back up to Waiting on you."""
+
+    def setUp(self):
+        (self.page, _), _, self.err = quiet(loupe.build_notes, ACTIONS)
+
+    def test_the_gate_banner_links_back_to_waiting_on_you(self):
+        self.assertIn('<span class="gate-text">After steps 1-2: CMS save + backfill</span>'
+                      '<a class="gate-back" href="#waiting-on-you">Waiting on you</a></div>',
+                      self.page)
+
+    def test_a_gated_payload_draft_has_no_back_link(self):
+        page, _ = loupe.build({"blocks": [{"label": "To the client", "gate": "After x", "body": "Hi"}]})
+        self.assertNotIn('class="gate-back"', page)
+        self.assertNotIn(' id="draft-', page)
+
+    def test_a_gated_head_keeps_copy_on_its_line(self):
+        self.assertIn(".card.is-gated .card-head { flex-wrap: nowrap; }", loupe.ACTION_CSS)
+        wide = loupe.ACTION_CSS.split("@media (max-width: 600px)", 1)[0]
+        self.assertIn(".card.is-gated .card-head .label { flex-shrink: 0; }", wide)
+        self.assertIn('<span class="meta" title="Email">Email</span>', self.page)
+
+    def test_a_narrow_gated_head_gives_the_label_its_own_line(self):
+        narrow = loupe.ACTION_CSS.split("@media (max-width: 600px)", 1)[1]
+        self.assertIn(".card.is-gated .card-head { flex-wrap: wrap; }", narrow)
+        self.assertIn(".card.is-gated .card-head .label { flex-basis: 100%; white-space: normal; }",
+                      narrow)
+        self.assertIn(".card.is-gated .card-head .meta { display: none; }", narrow)
+
+    def test_send_target_picks_the_earliest_of_equal_length_labels(self):
+        # set order changes with the hash seed; the pick must not
+        script = ("import sys; sys.path.insert(0, %r); import loupe; "
+                  "print(loupe.send_target('Reply A then Reply B', {'reply b', 'reply a'}))"
+                  % os.path.dirname(os.path.abspath(loupe.__file__)))
+        picks = {subprocess.run([sys.executable, "-c", script], capture_output=True, text=True,
+                                env=dict(os.environ, PYTHONHASHSEED=str(seed))).stdout
+                 for seed in range(1, 7)}
+        self.assertEqual(picks, {"(0, 7, 'reply a')\n"})
+
+    def test_jumps_leave_the_location_hash_alone(self):
+        self.assertIn(loupe.ACTION_JS, self.page)
+        self.assertIn("closest('a.ns-draft, a.gate-back')", loupe.ACTION_JS)
+        self.assertIn("e.preventDefault();", loupe.ACTION_JS)
+        self.assertIn("scrollIntoView({ behavior: 'smooth', block: 'start' })", loupe.ACTION_JS)
+        self.assertNotIn("location", loupe.ACTION_JS.split("*/", 1)[1])
+        (plain, _), _, _ = quiet(loupe.build_notes, NOTES)
+        self.assertNotIn(loupe.ACTION_JS, plain)
+
+
+class StatusBanner(unittest.TestCase):
+    def render(self, status):
+        (page, _), _, _ = quiet(loupe.build_notes, "# ABC-1 x\n\n**Status:** %s\n**Client:** C\n" % status)
+        return page
+
+    def test_each_state_gets_its_banner(self):
+        for status, cls, rest in (("READY", "st-ready", ""),
+                                  ("BLOCKED: your two writes", "st-blocked", "your two writes"),
+                                  ("WAITING: on the supplier", "st-waiting", "on the supplier"),
+                                  ("waiting - reporter", "st-waiting", "reporter")):
+            page = self.render(status)
+            self.assertIn('<div class="state %s" data-key="Status" data-value="%s">'
+                          '<span class="state-word">%s</span><span class="state-text">%s</span></div>'
+                          % (cls, html.escape(status), cls[3:].upper(), rest), page)
+            self.assertIn("<dt>Client</dt>", page)
+            self.assertNotIn("<dt>Status</dt>", page)
+
+    def test_any_other_status_stays_an_ordinary_fact(self):
+        page = self.render("Posted, comment `817950`")
+        self.assertIn("<dt>Status</dt>", page)
+        self.assertNotIn('class="state', page)
+        self.assertNotIn("--warn", page)
+
+    def test_payload_facts_are_left_alone(self):
+        page, _ = loupe.build({"blocks": [{"type": "facts", "items": [["Status", "BLOCKED: x"]]}]})
+        self.assertIn("<dt>Status</dt>", page)
+        self.assertNotIn('class="state', page)
+
+
+class DraftGate(unittest.TestCase):
+    def setUp(self):
+        (self.page, _), _, _ = quiet(loupe.build_notes, ACTIONS)
+
+    def test_a_gated_draft_says_what_comes_first_above_its_card(self):
+        card = re.search(r'<section class="card is-gated"[^>]*>(.*?)</section>', self.page, re.S)
+        self.assertIsNotNone(card)
+        self.assertIn('data-gate="After steps 1-2: CMS save + backfill"', card.group(0))
+        inner = card.group(1)
+        self.assertLess(inner.index('<div class="gate" role="note"><span class="gate-word">Do first'
+                                    '</span><span class="gate-text">After steps 1-2: CMS save + backfill'),
+                        inner.index('<div class="card-head">'))
+        self.assertIn('<button data-copy data-gated title="Do first: After steps 1-2: CMS save + '
+                      'backfill" type="button">Copy</button>', inner)
+
+    def test_an_ungated_draft_is_unchanged(self):
+        self.assertEqual(self.page.count('class="card is-gated"'), 1)
+        self.assertIn('<section class="card">\n<div class="card-head"><span class="label">'
+                      'Score reply</span>', self.page)
+
+    def test_a_payload_draft_takes_a_gate_key(self):
+        page, _ = loupe.build({"blocks": [
+            {"label": "To the client", "meta": "Email", "gate": "After the `CMS` save", "body": "Hi"},
+            {"label": "Plain", "body": "Hi"}]})
+        self.assertIn('data-gate="After the `CMS` save"', page)
+        self.assertIn('<span class="gate-text">After the <code>CMS</code> save</span>', page)
+        self.assertIn("button[data-gated]::after", page)
+        self.assertEqual(page.count("data-gated "), 1)
+
+    def test_a_payload_without_gates_carries_no_gate_css(self):
+        page, _ = loupe.build({"blocks": [{"label": "Plain", "body": "Hi"}]})
+        for absent in ("data-gated", "is-gated", "--warn"):
+            self.assertNotIn(absent, page)
+
+
+class ActionsRoundTrip(unittest.TestCase):
+    """--extract gives back the gate attribute. Waiting on you and the Status banner exist
+    only on --from pages, which --extract refuses: their notes are the source."""
+
+    def test_gate_survives_extract_from_a_payload_page(self):
+        page, _ = loupe.build({"title": "ABC-1 x", "blocks": [
+            {"label": "To the client", "meta": "Email", "gate": "After steps 1-2", "body": "Hello client"}]})
+        md = extract.page_to_markdown(page)
+        self.assertIn('```draft label="To the client" meta="Email" gate="After steps 1-2"\nHello client\n```', md)
+        (back, _), _, _ = quiet(loupe.build_notes, md)
+        self.assertIn('data-gate="After steps 1-2"', back)
+
+
+class OtherPagesUnchanged(unittest.TestCase):
+    """Only --from pages get the timeline; a payload page renders as before."""
+
+    def test_payload_page_has_no_timeline_or_anchors(self):
+        page, _ = loupe.build({"title": "Plan", "blocks": [
+            {"type": "doc", "label": "Findings 2026-10-05", "body": "## 2026-10-05 x"},
+            {"label": "To the supplier", "body": "hi"},
+        ]})
+        for absent in ("loupe-timeline", "data-date", "tl-flash", "note-sec", 'id="'):
+            self.assertNotIn(absent, page)
+
+
+class Fences(unittest.TestCase):
+    """markdown.render, which payload pages share: a fence closes on a bare run
+    of its own character, at least as long, as CommonMark has it."""
+
+    def test_inline_triple_backticks_open_no_fence(self):
+        self.assertEqual(markdown.render("```npm i``` then run\n\n## Next\n\nmore"),
+                         "<p>``<code>npm i</code>`` then run</p>\n<h3>Next</h3>\n<p>more</p>")
+
+    def test_a_longer_fence_holds_a_shorter_one(self):
+        self.assertEqual(markdown.render("````md\n```js\nx\n```\n````\nafter"),
+                         block('<pre><code class="lang-md">```js\nx\n```</code></pre>') + "\n<p>after</p>")
+
+    def test_backticks_do_not_close_a_tilde_fence(self):
+        self.assertEqual(markdown.render("~~~\na\n```\nb\n~~~\nafter"),
+                         block("<pre><code>a\n```\nb</code></pre>", prose=True) + "\n<p>after</p>")
+
+    def test_a_closer_with_a_language_does_not_close(self):
+        self.assertEqual(markdown.render("```py\na\n```js\nb\n```\nafter"),
+                         block('<pre><code class="lang-py">a\n```js\nb</code></pre>') + "\n<p>after</p>")
+
+    def test_an_info_string_after_the_language(self):
+        self.assertEqual(markdown.render("```bash title=x\n## h\n```\nafter"),
+                         block('<pre><code class="lang-bash">## h</code></pre>') + "\n<p>after</p>")
+
+    def test_a_payload_doc_renders_the_same_fences(self):
+        page, _ = loupe.build({"title": "Plan", "blocks": [{"type": "doc", "label": "d", "body":
+            "```npm i``` then run\n\n## Next\n\n````md\n```js\nx\n```\n````\n\n"
+            "~~~\na\n```\n~~~\n\n```py\nb\n```js\n```\n\nend"}]})
+        self.assertIn("<h3>Next</h3>", page)
+        self.assertIn('<pre><code class="lang-md">```js\nx\n```</code></pre>', page)
+        self.assertIn("<pre><code>a\n```</code></pre>", page)
+        self.assertIn('<pre><code class="lang-py">b\n```js</code></pre>', page)
+        self.assertIn("<p>end</p>", page)
+
+    def test_notes_keep_their_sections_after_inline_triple_backticks(self):
+        md = "# ABC-1\n\n## A\n\n```npm i``` then run\n\n## 2026-10-01 B\n"
+        (page, _), _, err = quiet(loupe.build_notes, md)
+        self.assertEqual(err, "")
+        self.assertIn('data-event="B"', page)
+
+
+class CodeCopy(unittest.TestCase):
+    """Every rendered code block carries its own copy button; a draft keeps
+    the one in its card head and gets no second."""
+
+    def copy_buttons(self, page):
+        return re.findall(r"<button[^>]*data-copy[^>]*>", page)
+
+    def test_a_notes_page_gives_each_code_block_a_button(self):
+        with_tracker(self)
+        (page, _), _, _ = quiet(loupe.build_notes, NOTES)
+        self.assertIn(block('<pre><code class="lang-text">&lt;!-- kept: comments inside code are '
+                            "content --&gt;</code></pre>", prose=True), page)
+        # One code block and two drafts: three buttons, one per container,
+        # beside the header's two for the title and the ticket link.
+        self.assertEqual(page.count(COPY_CODE), 1)
+        self.assertEqual(len(self.copy_buttons(page)), 5)
+
+    def test_a_payload_page_gives_each_code_block_a_button(self):
+        page, _ = loupe.build({"title": "Plan", "blocks": [
+            {"type": "doc", "label": "d", "body": "```sql\nSELECT 1;\n```\n\n~~~\nb\n~~~"},
+            {"type": "doc", "body": "```\nc\n```"},
+            {"type": "steps", "items": [{"title": "t", "detail": "```\nd\n```"}]},
+            {"label": "To the supplier", "body": "```\nnot code, a draft\n```"},
+        ]})
+        self.assertIn(block('<pre><code class="lang-sql">SELECT 1;</code></pre>'), page)
+        self.assertEqual(page.count(COPY_CODE), 4)
+        # The draft's body stays text in its textarea, with its one head button.
+        self.assertIn("```\nnot code, a draft\n```</textarea>", page)
+        self.assertEqual(len(self.copy_buttons(page)), 5)
+
+    def test_the_button_never_lands_in_the_code(self):
+        out = markdown.render("```\n<b>&amp;</b>\n```")
+        self.assertIn("<pre><code>&lt;b&gt;&amp;amp;&lt;/b&gt;</code></pre><button", out)
+
+
+LONG = ("Hello, following up on the settings change: " * 8).strip()
+
+SENT_NOTES = """# ABC-1060 Sent record
+
+## Waiting on you
+1. [you] Save the CMS change.
+2. [send] Send "Follow-up to the builder"
+
+## 2026-10-16 00:14 Follow-up posted
+
+Before.
+
+```sent label="Follow-up to the builder" meta="Email" note="Sent as message 820001"
+%s
+```
+
+After.
+
+```draft label="Follow-up to the builder" meta="Email" gate="After step 1"
+Hello, done.
+```
+""" % LONG
+
+
+class ProseFences(unittest.TestCase):
+    """A text or bare fence holds prose: it wraps in a draft's font. Code
+    fences stay as they were."""
+
+    def test_text_and_bare_fences_wrap_and_code_does_not(self):
+        for fence in ("text", "txt", "plain", "TEXT", ""):
+            out = markdown.render("```%s\n%s\n```" % (fence, LONG))
+            self.assertTrue(out.startswith('<div class="code-block is-prose"><pre>'), fence)
+        for fence in ("sql", "bash", "json", "py"):
+            out = markdown.render("```%s\nSELECT 1;\n```" % fence)
+            self.assertEqual(out, block('<pre><code class="lang-%s">SELECT 1;</code></pre>' % fence))
+
+    def test_a_prose_fence_brings_the_wrap_css(self):
+        (page, _), _, _ = quiet(loupe.build_notes, "# ABC-1\n\n## x\n\n```text\n%s\n```\n" % LONG)
+        css = re.search(r"\.code-block\.is-prose pre \{([^}]*)\}", page)
+        self.assertIsNotNone(css)
+        for rule in ("white-space: pre-wrap", "overflow-wrap: anywhere", "overflow-x: visible"):
+            self.assertIn(rule, css.group(1))
+        # The draft's box font: the body stack at 15px, not the monospace one.
+        font = re.search(r"\.code-block\.is-prose pre code, \.sent-body \{([^}]*)\}", page).group(1)
+        self.assertIn("font-family: ui-sans-serif", font)
+        self.assertIn("font-size: 15px", font)
+
+    def test_a_page_without_prose_or_sent_fences_is_unchanged(self):
+        for page in (loupe.build({"blocks": [{"type": "doc", "body": "```sql\nSELECT 1;\n```"},
+                                             {"label": "To M", "body": "hi"}]})[0],
+                     quiet(loupe.build_notes, "# ABC-1\n\n## x\n\n```bash\nls\n```\n")[0][0]):
+            for absent in ("is-prose", "is-sent", "sent-badge", "sent-body"):
+                self.assertNotIn(absent, page)
+
+
+class SentFences(unittest.TestCase):
+    """A sent fence is a record of a message already sent: it reads as a
+    draft card does, with a Sent badge, and counts as no draft."""
+
+    def setUp(self):
+        (self.page, _), _, self.err = quiet(loupe.build_notes, SENT_NOTES)
+
+    def test_it_renders_as_a_read_only_card_with_a_sent_badge(self):
+        self.assertEqual(self.err, "")
+        card = re.search(r'<section class="card is-sent">(.*?)</section>', self.page, re.S).group(1)
+        self.assertIn('<span class="label">Follow-up to the builder</span><span class="meta">Email</span>'
+                      '<span class="sent-badge">Sent</span>', card)
+        self.assertIn('<p class="note-inline">Sent as message 820001</p>', card)
+        self.assertIn('<button data-copy data-raw="%s" type="button">Copy</button>' % LONG, card)
+        self.assertIn('<div class="sent-body">%s</div>' % LONG, card)
+        self.assertNotIn("<textarea", card)
+        css = re.search(r"\n  \.sent-body \{([^}]*)\}", self.page).group(1)
+        self.assertIn("white-space: pre-wrap", css)
+
+    def test_it_stays_in_source_order_in_its_section(self):
+        sec = re.search(r'<section class="note-sec" id="2026-10-16[^"]*"[^>]*>(.*?)\n</section>',
+                        self.page, re.S).group(1)
+        order = [sec.index(s) for s in ("<p>Before.</p>", "is-sent", "<p>After.</p>", "<textarea")]
+        self.assertEqual(order, sorted(order))
+
+    def test_it_is_not_a_draft_and_no_send_link_targets_it(self):
+        self.assertEqual(self.page.count("<textarea"), 1)
+        _, _, secs = loupe.parse_notes(SENT_NOTES)
+        self.assertEqual([p[0] for p in secs[2]["parts"]], ["md", "draft"])
+        # The [send] step is left out of the card; the anchor goes to the draft only.
+        self.assertNotIn('<section class="card is-sent" id=', self.page)
+
+    def test_alone_it_makes_no_draft_footer_gate_or_action_css(self):
+        md = '# ABC-1\n\n## 2026-10-16 Sent\n\n```sent label="To the supplier"\nHi\n```\n'
+        (page, _), _, _ = quiet(loupe.build_notes, md)
+        for absent in ("<textarea", "<kbd>Ctrl</kbd>", "data-gated", "--warn", "ns-draft"):
+            self.assertNotIn(absent, page)
+        self.assertIn("sent-badge", page)
+
+    def test_a_label_only_a_sent_card_has_gets_no_anchor_or_link(self):
+        md = SENT_NOTES.replace("```draft", "```sent")
+        (page, _), _, _ = quiet(loupe.build_notes, md)
+        self.assertEqual(page.count('<section class="card is-sent">'), 2)
+        self.assertNotIn('<a class="ns-draft"', page)
+        self.assertNotIn('id="draft-', page)
+        self.assertNotIn("<textarea", page)
+
+    def test_it_may_carry_backticks_in_its_attributes(self):
+        md = ('# ABC-1\n\n## 2026-10-01 Reply\n\n```sent label="x" note="Typed the `@team` mention"\n'
+              "Hello\n```\n\n## 2026-10-03 Later\n\ntext\n")
+        (page, _), _, err = quiet(loupe.build_notes, md)
+        self.assertEqual(err, "")
+        self.assertIn('<p class="note-inline">Typed the `@team` mention</p>', page)
+        self.assertEqual(re.findall(r'data-event="([^"]*)"', page), ["Reply", "Later"])
+        self.assertNotIn("<pre>", page)
+
+    def test_inline_triple_backticks_open_no_sent_or_draft_card(self):
+        for word in ("sent", "draft"):
+            self.assertEqual(markdown.render("```%s``` is the new fence.\n\nNext para." % word),
+                             "<p>``<code>%s</code>`` is the new fence.</p>\n<p>Next para.</p>" % word)
+            md = "# ABC-1\n\n## A\n\n```%s``` is the new fence.\n\n## 2026-10-01 B\n" % word
+            (page, _), _, err = quiet(loupe.build_notes, md)
+            self.assertEqual(err, "")
+            self.assertIn('data-event="B"', page)
+            for absent in ("is-sent", "<textarea"):
+                self.assertNotIn(absent, page)
+        self.assertIn('<section class="card is-sent">',
+                      markdown.render('```sent label="x"\nHi\n```\n\nNext para.'))
+
+    def test_a_payload_doc_renders_it_and_counts_no_draft(self):
+        page, _ = loupe.build({"title": "ABC-1 x", "blocks": [
+            {"type": "doc", "body": '## Sent\n\n```sent label="To the supplier" meta="Chat"\nHi\n```'}]})
+        self.assertIn('<section class="card is-sent">', page)
+        self.assertNotIn("<textarea", page)
+        self.assertNotIn("<kbd>Ctrl</kbd>", page)
+
+    def test_extract_gives_it_back_as_a_sent_fence_not_a_draft(self):
+        page, _ = loupe.build({"title": "ABC-1 x", "blocks": [
+            {"type": "doc", "body": '```sent label="To the supplier" meta="Chat"\nHello supplier\n```'},
+            {"label": "To the client", "body": "Hello client"}]})
+        md = extract.page_to_markdown(page)
+        self.assertIn('```sent label="To the supplier" meta="Chat"\nHello supplier\n```', md)
+        self.assertEqual(re.findall(r"^```draft label=\"([^\"]*)\"", md, re.M), ["To the client"])
+        (back, _), _, _ = quiet(loupe.build_notes, md)
+        self.assertEqual(back.count("<textarea"), 1)
+        self.assertEqual(back.count('class="card is-sent"'), 1)
+
+
+class ListNumbers(unittest.TestCase):
+    """An ordered list keeps its written start number, so steps split up by
+    code blocks still read 1, 2, 3."""
+
+    def numbers(self, out):
+        shown = []
+        for start, items in re.findall(r'<ol(?: start="(\d+)")?>(.*?)</ol>', out, re.S):
+            first = int(start or 1)
+            shown += range(first, first + items.count("<li>"))
+        return shown
+
+    def test_steps_split_by_code_blocks_count_on(self):
+        out = markdown.render("1. Confirm the row\n\n```sql\nSELECT 1;\n```\n\nResult: one row.\n\n"
+                              "2. Backup\n\n```sql\nSELECT 2;\n```\n\n3. Write\n\n```sql\nSELECT 3;\n```")
+        self.assertEqual(self.numbers(out), [1, 2, 3])
+        self.assertIn('<ol start="2"><li>Backup</li></ol>', out)
+
+    def test_a_contiguous_list_counts_from_one(self):
+        out = markdown.render("1. a\n2. b\n3. c")
+        self.assertEqual(out, "<ol><li>a</li><li>b</li><li>c</li></ol>")
+        self.assertEqual(self.numbers(out), [1, 2, 3])
+
+    def test_a_list_written_from_five_starts_at_five(self):
+        out = markdown.render("5. e\n6. f")
+        self.assertEqual(out, '<ol start="5"><li>e</li><li>f</li></ol>')
+        self.assertEqual(self.numbers(out), [5, 6])
+
+
+class Cli(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="loupe-cli-")
+        self.notes = os.path.join(self.dir, "ABC-1042.md")
+        with open(self.notes, "w", encoding="utf-8") as fh:
+            fh.write(NOTES)
+
+    def tearDown(self):
+        shutil.rmtree(self.dir)
+
+    def run_loupe(self, *args):
+        env = dict(os.environ, HOME=self.dir, LOUPE_HOME=os.path.join(self.dir, "home"),
+                   CLAUDE_CODE_SESSION_ID="test")
+        for name in ("LOUPE_TICKET_URL", "LOUPE_BROWSER", "LOUPE_DEBUG_PORT"):
+            env.pop(name, None)
+        return subprocess.run([sys.executable, os.path.join(SKILL, "loupe.py")] + list(args),
+                              capture_output=True, text=True, env=env)
+
+    def test_a_markdown_file_is_one_channel_keyed_by_its_path(self):
+        # NOTES is out of order on purpose, for the timeline sort.
+        res = self.run_loupe(self.notes, "--force")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        page_path, said = res.stdout.splitlines()
+        self.assertEqual(os.path.dirname(page_path), os.path.join(self.dir, "home", "pages"))
+        self.assertRegex(os.path.basename(page_path), r"^md-abc-1042-[0-9a-f]{8}\.html$")
+        self.assertIn("written, not opened", said)
+        with open(page_path, encoding="utf-8") as fh:
+            page = fh.read()
+        self.assertEqual(len(sections(page)), 6)
+        self.assertIn("id = 'loupe-timeline'", page)
+        # --from names the same file, so the same page; the same name in
+        # another folder is another page.
+        self.assertEqual(self.run_loupe("--from", self.notes, "--force").stdout.splitlines()[0],
+                         page_path)
+        other = os.path.join(self.dir, "elsewhere", "ABC-1042.md")
+        os.makedirs(os.path.dirname(other))
+        shutil.copy(self.notes, other)
+        self.assertNotEqual(self.run_loupe(other, "--force").stdout.splitlines()[0], page_path)
+
+    def test_a_json_payload_goes_to_the_session_channel(self):
+        payload = os.path.join(self.dir, "plan.json")
+        with open(payload, "w", encoding="utf-8") as fh:
+            json.dump({"title": "Plan", "blocks": [{"type": "doc", "body": "x"}]}, fh)
+        res = self.run_loupe(payload)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.stdout.splitlines()[0],
+                         os.path.join(self.dir, "home", "pages", "s-test.html"))
+
+    def test_a_missing_file_says_so(self):
+        res = self.run_loupe(os.path.join(self.dir, "nope.md"))
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("cannot read", res.stderr)
+
+    def test_from_writes_the_page_and_its_reload_marker(self):
+        out = os.path.join(self.dir, "loupe", "2026-09-29-abc-1042.html")
+        os.makedirs(os.path.dirname(out))
+        # NOTES is out of order on purpose, for the timeline sort.
+        res = self.run_loupe("--from", self.notes, "--out", out, "--force")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        with open(out, encoding="utf-8") as fh:
+            page = fh.read()
+        self.assertIn('verUrl: ".loupe/2026-09-29-abc-1042.ver.js", pollMs: 1500', page)
+        version = re.search(r'version: "([0-9a-f]{16})"', page).group(1)
+        with open(os.path.join(self.dir, "loupe", ".loupe", "2026-09-29-abc-1042.ver.js")) as fh:
+            self.assertEqual(fh.read(), 'loupeVersion("%s");\n' % version)
+        self.assertEqual(len(sections(page)), 6)
+
+
+ORDERED = """# ABC-1 Order
+
+## Waiting on you
+
+- [ ] Nothing yet.
+
+## 2026-10-01 First look
+
+Findings.
+
+## Detail
+
+Undated, anywhere.
+
+## 2026-10-03 09:15 Re-check
+
+```sent label="To the builder"
+Hello builder
+```
+
+## 2026-10-03 14:40 Second re-check
+
+```draft label="To the builder again"
+Hi again
+```
+"""
+
+
+class SectionOrder(unittest.TestCase):
+    """--from refuses notes whose dated sections are not oldest first, unless
+    --force; a wrong order shows at render time, not on the page."""
+
+    run_loupe = Cli.run_loupe
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="loupe-order-")
+        self.out = os.path.join(self.dir, "page.html")
+
+    def tearDown(self):
+        shutil.rmtree(self.dir)
+
+    def render(self, md, *args):
+        notes = os.path.join(self.dir, "ABC-1.md")
+        with open(notes, "w", encoding="utf-8") as fh:
+            fh.write(md)
+        return self.run_loupe("--from", notes, "--out", self.out, *args)
+
+    def test_in_order_renders_quietly(self):
+        res = self.render(ORDERED)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.stderr, "")
+        self.assertTrue(os.path.exists(self.out))
+
+    def test_undated_sections_are_ignored(self):
+        md = ORDERED.replace("## Detail", "## 2026-10-02 Detail").replace(
+            "## Waiting on you", "## Background")
+        self.assertEqual(loupe.order_problems(loupe.parse_notes(ORDERED)[2]), [])
+        self.assertEqual(loupe.order_problems(loupe.parse_notes(md)[2]), [])
+
+    def test_zero_or_one_dated_section_is_never_a_problem(self):
+        for md in ("# ABC-1\n\n## Detail\n\ntext\n", "# ABC-1\n\n## 2026-10-01 Only\n\ntext\n"):
+            self.assertEqual(loupe.order_problems(loupe.parse_notes(md)[2]), [])
+            res = self.render(md)
+            self.assertEqual((res.returncode, res.stderr), (0, ""))
+
+    def test_out_of_order_refuses_and_leaves_the_page_alone(self):
+        md = ORDERED.replace("## 2026-10-01 First look", "## 2026-10-04 First look")
+        res = self.render(md)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertFalse(os.path.exists(self.out))
+        self.assertIn("## 2026-10-03 09:15 Re-check comes after ## 2026-10-04 First look", res.stderr)
+        self.assertIn("oldest first, newest last", res.stderr)
+        self.assertNotIn("--force", res.stderr)
+
+    def test_an_untimed_same_day_section_does_not_hide_a_time_break(self):
+        md = ("# ABC-1 Order\n\n## 2026-10-04 14:00 A\n\nx\n\n## 2026-10-04 Notes\n\nx\n\n"
+              "## 2026-10-04 09:00 B\n\nx\n\n## 2026-10-05 C\n\nx\n")
+        problems = loupe.order_problems(loupe.parse_notes(md)[2])
+        self.assertEqual(problems, ["## 2026-10-04 09:00 B comes after ## 2026-10-04 14:00 A, "
+                                    "which is newer"])
+        res = self.render(md)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertFalse(os.path.exists(self.out))
+
+    def test_times_on_one_day_are_checked(self):
+        md = ORDERED.replace("14:40 Second", "08:00 Second")
+        problems = loupe.order_problems(loupe.parse_notes(md)[2])
+        self.assertEqual(problems[0], "## 2026-10-03 08:00 Second re-check comes after "
+                                      "## 2026-10-03 09:15 Re-check, which is newer")
+        self.assertNotEqual(self.render(md).returncode, 0)
+
+    def test_a_sent_fence_after_the_newest_draft_is_named(self):
+        md = ORDERED + '\n## 2026-10-02 Old reply\n\n```sent label="Old"\nHi\n```\n'
+        problems = loupe.order_problems(loupe.parse_notes(md)[2])
+        self.assertIn("a sent fence in ## 2026-10-02 Old reply comes after the draft in "
+                      "## 2026-10-03 14:40 Second re-check, the newest section", problems)
+
+    def test_newest_first_throughout_is_in_order_too(self):
+        md = ("# Log\n\n## 2026-10-05 Third\n\nx\n\n## Detail\n\nx\n\n## 2026-10-04 14:00 Second\n\n"
+              "x\n\n## 2026-10-04 09:00 First\n\nx\n")
+        self.assertNotEqual(loupe.order_problems(loupe.parse_notes(md)[2]), [])
+        self.assertEqual(loupe.order_problems_either_way(loupe.parse_notes(md)[2]), [])
+        res = self.render(md)
+        self.assertEqual((res.returncode, res.stderr), (0, ""))
+        # A file that keeps to neither direction is still refused.
+        mixed = md.replace("## 2026-10-04 09:00 First", "## 2026-10-06 Fourth")
+        self.assertNotEqual(self.render(mixed).returncode, 0)
+
+    def test_force_renders_with_a_warning(self):
+        md = ORDERED.replace("## 2026-10-01 First look", "## 2026-10-04 First look")
+        res = self.render(md, "--force")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertTrue(os.path.exists(self.out))
+        self.assertIn("out of order", res.stderr)
+        self.assertIn("Rendered anyway (--force)", res.stderr)
+
+
+# --open asks the debug browser which tabs it has before opening another.
+class TabCheck(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="loupe-tab-")
+        self.page = os.path.join(self.dir, "2026-10-05-abc-1077.html")
+        self.url = loupe.file_url(self.page)
+
+    def tearDown(self):
+        shutil.rmtree(self.dir)
+
+    def targets(self, url):
+        return [{"id": "A", "type": "page", "url": "https://tracker.example.com/browse/ABC-1"},
+                {"id": "B", "type": "iframe", "url": self.url + "#loupe"},
+                {"id": "C", "type": "page", "url": url}]
+
+    def test_found_ignores_marker_and_query(self):
+        self.assertTrue(loupe.tab_is_open(self.targets(self.url + "#loupe"), self.page))
+        self.assertTrue(loupe.tab_is_open(self.targets(self.url + "?v=2#loupe"), self.page))
+        self.assertTrue(loupe.tab_is_open(self.targets(self.url), self.page))
+        self.assertEqual(loupe.find_tab(self.targets(self.url + "#loupe"), self.page)["id"], "C")
+
+    def test_not_found(self):
+        other = self.url.replace("1077", "1078")
+        self.assertFalse(loupe.tab_is_open(self.targets(other + "#loupe"), self.page))
+        # Only a page target counts, not an iframe of the same file.
+        self.assertFalse(loupe.tab_is_open(self.targets("about:blank")[:2], self.page))
+        self.assertFalse(loupe.tab_is_open([], self.page))
+
+    def run_main(self, targets, force=False, profile=None, believed=True):
+        """Re-render a page; with `believed`, its state says its tab is open.
+        profile None is a state file that does not record the profile."""
+        state_path = os.path.join(self.dir, ".loupe", "2026-10-05-abc-1077.state.json")
+        os.makedirs(os.path.dirname(state_path), exist_ok=True)
+        with open(self.page, "w", encoding="utf-8") as fh:
+            fh.write("old")
+        state = {"window_open": believed, "opened": "2026-10-08 06:29:00"}
+        if profile is not None:
+            state["profile"] = profile
+        with open(state_path, "w", encoding="utf-8") as fh:
+            json.dump(state, fh)
+        notes = os.path.join(self.dir, "ABC-1077.md")
+        with open(notes, "w", encoding="utf-8") as fh:
+            fh.write(ORDERED)
+        opened, asked, raised = [], [], []
+        argv = ["loupe.py", notes, "--out", self.page, "--force-open" if force else "--open"]
+        out, err = io.StringIO(), io.StringIO()
+        saved = (loupe.debug_targets, loupe.open_in_browser, loupe.prune, loupe.activate, sys.argv)
+        loupe.debug_targets = lambda: asked.append(True) or targets
+        loupe.open_in_browser = lambda path: (opened.append(path) or "browser", "debug")
+        loupe.prune = lambda: None
+        loupe.activate = lambda tab: raised.append(tab["id"])
+        sys.argv = argv
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                loupe.main()
+        finally:
+            (loupe.debug_targets, loupe.open_in_browser, loupe.prune, loupe.activate,
+             sys.argv) = saved
+        self.asked, self.raised = bool(asked), raised
+        with open(state_path, encoding="utf-8") as fh:
+            self.state = json.load(fh)
+        return opened, out.getvalue(), err.getvalue()
+
+    def test_open_tab_is_brought_forward_not_reopened(self):
+        opened, out, err = self.run_main(self.targets(self.url + "#loupe"), profile="debug")
+        self.assertTrue(self.asked)
+        self.assertEqual(opened, [])
+        self.assertEqual(self.raised, ["C"])
+        self.assertIn("tab already open for %s (found in the debug browser on port %s); "
+                      "brought it forward, it refreshes itself." % (self.page, loupe.DEBUG_PORT), out)
+        self.assertNotIn("not checked", out)
+        self.assertEqual(err, "")
+
+    def test_a_tab_the_state_forgot_is_found_too(self):
+        # No saved state says it is open, but the debug browser shows it.
+        opened, out, _ = self.run_main(self.targets(self.url + "#loupe"), believed=False)
+        self.assertEqual(opened, [])
+        self.assertEqual(self.raised, ["C"])
+        self.assertIn("tab already open", out)
+        self.assertEqual((self.state["window_open"], self.state["profile"]), (True, "debug"))
+
+    def test_closed_tab_reopens(self):
+        opened, out, _ = self.run_main(self.targets("about:blank"), profile="debug")
+        self.assertEqual(opened, [self.page])
+        self.assertIn("was closed; reopening", out)
+        self.assertEqual(self.state["profile"], "debug")
+
+    def test_first_open_opens(self):
+        opened, out, _ = self.run_main(self.targets("about:blank"), believed=False)
+        self.assertEqual(opened, [self.page])
+        self.assertNotIn("closed", out)
+        self.assertIn("opened in browser", out)
+
+    def test_unreachable_trusts_state(self):
+        opened, out, err = self.run_main(None, profile="debug")
+        self.assertEqual(opened, [])
+        # The reason is on stdout, once, so it survives a dropped stderr.
+        self.assertIn("tab already open for %s, not checked: cannot reach the debug "
+                      "browser on port %s; trusting the saved tab state. Use "
+                      "--force-open if it was closed." % (self.page, loupe.DEBUG_PORT), out)
+        self.assertEqual(out.count("cannot reach"), 1)
+        self.assertEqual(err, "")
+
+    def test_unreachable_and_not_open_opens(self):
+        opened, _, _ = self.run_main(None, believed=False)
+        self.assertEqual(opened, [self.page])
+
+    def test_a_tab_outside_the_debug_browser_is_not_checked(self):
+        # The debug browser is up but cannot see that tab, so asking it would
+        # open a duplicate.
+        opened, out, err = self.run_main(self.targets("about:blank"), profile="default")
+        self.assertFalse(self.asked)
+        self.assertEqual(opened, [])
+        self.assertIn("tab already open for %s, opened outside the debug browser, not "
+                      "checked. Use --force-open if it was closed." % self.page, out)
+        self.assertEqual(err, "")
+
+    def test_a_state_without_a_profile_counts_as_debug(self):
+        opened, out, _ = self.run_main(self.targets("about:blank"))
+        self.assertTrue(self.asked)
+        self.assertEqual(opened, [self.page])
+        self.assertIn("was closed; reopening", out)
+
+    def test_force_open_skips_the_check(self):
+        opened, out, err = self.run_main(self.targets(self.url + "#loupe"), force=True,
+                                         profile="debug")
+        self.assertFalse(self.asked)
+        self.assertEqual(opened, [self.page])
+        self.assertNotIn("tab already open", out)
+        self.assertEqual(err, "")
+
+    def test_debug_targets_unreachable_is_none(self):
+        saved = loupe.DEBUG_PORT, loupe.shutil.which
+        loupe.DEBUG_PORT = "1"
+        loupe.shutil.which = lambda name: None
+        try:
+            self.assertIsNone(loupe.debug_targets())
+        finally:
+            loupe.DEBUG_PORT, loupe.shutil.which = saved
+
+    def debug_targets_with(self, direct, curl):
+        """debug_targets with the direct request and curl.exe both faked: direct
+        raises or returns its JSON text, curl likewise for its stdout."""
+        class Opener:
+            def open(self, url, timeout):
+                if isinstance(direct, Exception):
+                    raise direct
+                return contextlib.nullcontext(io.BytesIO(direct.encode("utf-8")))
+
+        def run(cmd, **kw):
+            calls.append(cmd)
+            if isinstance(curl, Exception):
+                raise curl
+            return subprocess.CompletedProcess(cmd, 0, stdout=curl, stderr="")
+
+        calls = []
+        saved = loupe.urllib.request.build_opener, loupe.shutil.which, loupe.subprocess.run
+        loupe.urllib.request.build_opener = lambda *handlers: Opener()
+        loupe.shutil.which = lambda name: "/mnt/c/Windows/System32/curl.exe"
+        loupe.subprocess.run = run
+        try:
+            return loupe.debug_targets(), calls
+        finally:
+            (loupe.urllib.request.build_opener, loupe.shutil.which,
+             loupe.subprocess.run) = saved
+
+    def test_debug_targets_direct(self):
+        listing = json.dumps(self.targets(self.url))
+        self.assertEqual(self.debug_targets_with(listing, None), (self.targets(self.url), []))
+        # A non-HTTP listener and a non-list reply both fall through to curl.exe.
+        for direct in (http.client.BadStatusLine("x"), '{"id": "A"}'):
+            targets, calls = self.debug_targets_with(direct, listing)
+            self.assertEqual(targets, self.targets(self.url))
+            self.assertEqual(len(calls), 1)
+
+    def test_debug_targets_curl_failures_are_none(self):
+        refused = ConnectionRefusedError()
+        for curl in (subprocess.TimeoutExpired("curl.exe", 3), "", '{"id": "A"}', "[oops"):
+            targets, calls = self.debug_targets_with(refused, curl)
+            self.assertIsNone(targets, curl)
+            self.assertEqual(len(calls), 1)
+
+
+class StubDevTools(BaseHTTPRequestHandler):
+    """A DevTools HTTP endpoint: /json/list answers the server's targets, and
+    /json/activate/<id> records the id, as a debug browser does."""
+
+    def do_GET(self):
+        if self.path == "/json/list":
+            body = json.dumps(self.server.targets).encode("utf-8")
+        elif self.path.startswith("/json/activate/"):
+            self.server.activated.append(self.path.rsplit("/", 1)[1])
+            body = b"Target activated"
+        else:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+class DebugPortCheck(unittest.TestCase):
+    """The tab check against a real HTTP server standing in for the debug
+    browser's port (9222 for Edge Dev on macOS): a page already open there is
+    brought forward, and a second --open adds no tab."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="loupe-port-")
+        self.server = HTTPServer(("127.0.0.1", 0), StubDevTools)
+        self.server.targets, self.server.activated = [], []
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.notes = os.path.join(self.dir, "plan.md")
+        with open(self.notes, "w", encoding="utf-8") as fh:
+            fh.write("# Plan\n\n## 2026-10-01 Start\n\nx\n")
+        self.saved = (loupe.DEBUG_PORT, loupe.CACHE_DIR, loupe.open_in_browser, loupe.prune,
+                      loupe.shutil.which, sys.argv)
+        loupe.DEBUG_PORT = str(self.server.server_address[1])
+        loupe.CACHE_DIR = os.path.join(self.dir, "pages")
+        loupe.shutil.which = lambda name: None  # no curl.exe: this is not WSL
+        loupe.prune = lambda: None
+        self.opened = []
+
+        def opener(path):
+            # Opening adds the tab to the browser, marker and all.
+            self.opened.append(path)
+            self.server.targets.append({"id": "T%d" % len(self.opened), "type": "page",
+                                        "url": loupe.file_url(path) + "#loupe"})
+            return "Microsoft Edge Dev", "debug"
+
+        loupe.open_in_browser = opener
+
+    def tearDown(self):
+        (loupe.DEBUG_PORT, loupe.CACHE_DIR, loupe.open_in_browser, loupe.prune,
+         loupe.shutil.which, sys.argv) = self.saved
+        self.server.shutdown()
+        self.server.server_close()
+        shutil.rmtree(self.dir)
+
+    def open_page(self):
+        sys.argv = ["loupe.py", self.notes, "--open"]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            loupe.main()
+        return out.getvalue()
+
+    def test_a_second_open_adds_no_tab(self):
+        first = self.open_page()
+        self.assertEqual(len(self.opened), 1)
+        self.assertIn("opened in Microsoft Edge Dev", first)
+        second = self.open_page()
+        self.assertEqual(len(self.opened), 1)
+        self.assertEqual(self.server.activated, ["T1"])
+        self.assertIn("found in the debug browser on port %s" % loupe.DEBUG_PORT, second)
+
+    def test_a_tab_closed_in_the_browser_is_reopened(self):
+        self.open_page()
+        self.server.targets[:] = []
+        self.assertIn("was closed; reopening", self.open_page())
+        self.assertEqual(len(self.opened), 2)
+
+    def test_the_page_open_before_any_state_is_still_found(self):
+        page = os.path.join(loupe.CACHE_DIR, loupe.md_channel(self.notes) + ".html")
+        self.server.targets.append({"id": "X", "type": "page", "url": loupe.file_url(page) + "#loupe"})
+        self.assertIn("tab already open", self.open_page())
+        self.assertEqual((self.opened, self.server.activated), ([], ["X"]))
+
+
+class MacBrowser(unittest.TestCase):
+    """macOS opens pages with `open -a`, naming the app on every open, so the
+    system default browser is never changed: LOUPE_BROWSER, else the config
+    file, else Microsoft Edge Dev, else Microsoft Edge, else the default."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="loupe-mac-")
+        self.apps = set()
+        self.saved = (loupe.MAC, loupe.CONFIG_FILE, loupe.os.path.isdir, os.environ.get("LOUPE_BROWSER"))
+        isdir = os.path.isdir
+        loupe.MAC = True
+        loupe.CONFIG_FILE = os.path.join(self.dir, "config.json")
+        loupe.os.path.isdir = lambda p: p in self.apps or (not p.endswith(".app") and isdir(p))
+        os.environ.pop("LOUPE_BROWSER", None)
+
+    def tearDown(self):
+        loupe.MAC, loupe.CONFIG_FILE, loupe.os.path.isdir, browser = self.saved
+        if browser is None:
+            os.environ.pop("LOUPE_BROWSER", None)
+        else:
+            os.environ["LOUPE_BROWSER"] = browser
+        shutil.rmtree(self.dir)
+
+    def config(self, text):
+        with open(loupe.CONFIG_FILE, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def test_edge_dev_first_then_edge_then_the_default(self):
+        self.apps = {"/Applications/Microsoft Edge Dev.app", "/Applications/Microsoft Edge.app"}
+        self.assertEqual(loupe.resolve_browser(),
+                         ("Microsoft Edge Dev", "/Applications/Microsoft Edge Dev.app is installed"))
+        self.apps = {os.path.expanduser("~/Applications/Microsoft Edge Dev.app")}
+        self.assertEqual(loupe.resolve_browser()[0], "Microsoft Edge Dev")
+        self.apps = {"/Applications/Microsoft Edge.app"}
+        self.assertEqual(loupe.resolve_browser()[0], "Microsoft Edge")
+        self.apps = set()
+        self.assertEqual(loupe.resolve_browser(),
+                         (None, "neither Microsoft Edge Dev nor Microsoft Edge is installed"))
+
+    def test_the_environment_beats_the_config_beats_the_default(self):
+        self.apps = {"/Applications/Microsoft Edge Dev.app"}
+        self.config('{"browser": "Firefox"}')
+        self.assertEqual(loupe.resolve_browser(), ("Firefox", loupe.CONFIG_FILE))
+        os.environ["LOUPE_BROWSER"] = "Safari"
+        self.assertEqual(loupe.resolve_browser(), ("Safari", "LOUPE_BROWSER"))
+
+    def test_a_broken_config_is_warned_about_and_ignored(self):
+        self.apps = {"/Applications/Microsoft Edge Dev.app"}
+        for text, said in (("{nope", "not valid JSON"), ('{"browser": 3}', "expected an app")):
+            self.config(text)
+            (browser, _), _, err = quiet(loupe.resolve_browser)
+            self.assertEqual(browser, "Microsoft Edge Dev")
+            self.assertIn(said, err)
+
+    def open_with(self, fail=()):
+        """open_in_browser on macOS with `open` faked: returns its result and
+        the commands it ran; a command whose app is in `fail` fails."""
+        calls = []
+
+        def run(cmd, **kw):
+            calls.append(cmd)
+            if len(cmd) > 2 and cmd[2] in fail:
+                raise subprocess.CalledProcessError(1, cmd)
+            return subprocess.CompletedProcess(cmd, 0)
+
+        saved = loupe.subprocess.run, loupe.wait_for_tab, loupe.shutil.which
+        loupe.subprocess.run = run
+        loupe.wait_for_tab = lambda path: True
+        loupe.shutil.which = lambda name: None  # no wslpath: a macOS file URL
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                return loupe.open_in_browser("/tmp/loupe page.html"), calls
+        finally:
+            loupe.subprocess.run, loupe.wait_for_tab, loupe.shutil.which = saved
+
+    def test_it_opens_with_open_dash_a_and_the_marker(self):
+        self.apps = {"/Applications/Microsoft Edge Dev.app"}
+        url = "file:///tmp/loupe%20page.html#loupe"
+        result, calls = self.open_with()
+        self.assertEqual(result, ("Microsoft Edge Dev", "debug"))
+        self.assertEqual(calls, [["open", "-a", "Microsoft Edge Dev", url]])
+
+    def test_a_failed_app_falls_back_to_the_default_browser(self):
+        self.apps = {"/Applications/Microsoft Edge Dev.app"}
+        result, calls = self.open_with(fail=("Microsoft Edge Dev",))
+        url = "file:///tmp/loupe%20page.html#loupe"
+        self.assertEqual(calls, [["open", "-a", "Microsoft Edge Dev", url], ["open", url]])
+        self.assertEqual(result[0], "open")
+        # No browser installed: the system default, by plain `open`.
+        self.apps = set()
+        self.assertEqual(self.open_with()[1], [["open", url]])
+
+    def test_install_extension_copies_into_loupe_home(self):
+        saved = loupe.WSL, loupe.LOUPE_HOME
+        loupe.WSL, loupe.LOUPE_HOME = False, self.dir
+        try:
+            _, out, _ = quiet(loupe.install_extension)
+        finally:
+            loupe.WSL, loupe.LOUPE_HOME = saved
+        dest = os.path.join(self.dir, "extension")
+        self.assertEqual(sorted(os.listdir(dest)), ["background.js", "manifest.json"])
+        self.assertEqual(out.splitlines()[0], dest)
+        self.assertIn("edge://extensions", out)
+        self.assertIn("Allow access to file URLs", out)
+
+
+class WslBrowser(unittest.TestCase):
+    """The WSL path: Windows Chrome, into the debug profile when the debug
+    Chrome listens on its port."""
+
+    PROFILE = "C:\\Users\\someone\\ChromeDebug"
+
+    def setUp(self):
+        self.saved = loupe.MAC, loupe.PROFILE_DIR
+        loupe.MAC, loupe.PROFILE_DIR = False, self.PROFILE
+        self.page = "/tmp/2026-10-05-abc-1077.html"
+
+    def tearDown(self):
+        loupe.MAC, loupe.PROFILE_DIR = self.saved
+
+    def open_in_browser_with(self, chrome, profile_args, fallback=None):
+        """open_in_browser with Chrome, the debug profile and the fallback
+        openers all faked; returns its result and the commands it ran."""
+        calls = []
+        saved = (loupe.find_chrome, loupe.debug_profile_args, loupe.shutil.which,
+                 loupe.subprocess.Popen, loupe.subprocess.run, loupe.resolve_browser)
+        loupe.find_chrome = lambda: chrome
+        loupe.debug_profile_args = lambda: list(profile_args)
+        loupe.shutil.which = lambda name: name if name == fallback else None
+        loupe.subprocess.Popen = lambda cmd, **kw: calls.append(cmd)
+        loupe.subprocess.run = lambda cmd, **kw: calls.append(cmd)
+        loupe.resolve_browser = lambda: (None, "default")
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                return loupe.open_in_browser(self.page), calls
+        finally:
+            (loupe.find_chrome, loupe.debug_profile_args, loupe.shutil.which,
+             loupe.subprocess.Popen, loupe.subprocess.run, loupe.resolve_browser) = saved
+
+    def test_open_in_browser_records_profile(self):
+        chrome = "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe"
+        debug = ["--user-data-dir=" + self.PROFILE]
+        result, calls = self.open_in_browser_with(chrome, debug)
+        self.assertEqual(result, (chrome, "debug"))
+        self.assertEqual(calls[0][:2], [chrome] + debug)
+        result, calls = self.open_in_browser_with(chrome, [])
+        self.assertEqual(result, (chrome, "default"))
+        self.assertEqual(len(calls[0]), 2)
+        for opener in ("wslview", "xdg-open"):
+            result, calls = self.open_in_browser_with(None, debug, fallback=opener)
+            self.assertEqual(result, (opener, "default"))
+            self.assertEqual(calls, [[opener, self.page]])
+
+    def debug_profile_args_with(self, targets, netstat):
+        """debug_profile_args with debug_targets faked to return targets and
+        netstat faked to answer each call from the netstat list in turn: an
+        exception raises, a string is its stdout. Returns the args, the netstat
+        timeouts tried, and stderr."""
+        timeouts = []
+        answers = iter(netstat)
+
+        def run(cmd, **kw):
+            timeouts.append(kw.get("timeout"))
+            answer = next(answers)
+            if isinstance(answer, Exception):
+                raise answer
+            return subprocess.CompletedProcess(cmd, 0, stdout=answer, stderr="")
+
+        saved = loupe.debug_targets, loupe.shutil.which, loupe.subprocess.run
+        loupe.debug_targets = lambda: targets
+        loupe.shutil.which = lambda name: "/mnt/c/Windows/System32/cmd.exe"
+        loupe.subprocess.run = run
+        err = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(err):
+                return loupe.debug_profile_args(), timeouts, err.getvalue()
+        finally:
+            loupe.debug_targets, loupe.shutil.which, loupe.subprocess.run = saved
+
+    def test_debug_profile_args(self):
+        debug = ["--user-data-dir=" + self.PROFILE]
+        listening = "  TCP    127.0.0.1:%s    0.0.0.0:0    LISTENING    4242\n" % loupe.DEBUG_PORT
+        slow = subprocess.TimeoutExpired("cmd.exe", 5)
+        # The debug Chrome answers: no netstat at all.
+        self.assertEqual(self.debug_profile_args_with([], []), (debug, [], ""))
+        # Unreachable directly, but netstat sees the listener.
+        self.assertEqual(self.debug_profile_args_with(None, [listening]), (debug, [5], ""))
+        # netstat times out once, then answers on the longer retry.
+        self.assertEqual(self.debug_profile_args_with(None, [slow, listening]),
+                         (debug, [5, 10], ""))
+        # Not listening: the everyday profile, said out loud.
+        args, timeouts, err = self.debug_profile_args_with(None, [""])
+        self.assertEqual((args, timeouts), ([], [5]))
+        self.assertIn("not listening on port %s" % loupe.DEBUG_PORT, err)
+        self.assertIn("outside the debug profile", err)
+        # Every probe fails: the everyday profile, and the warning says why.
+        args, timeouts, err = self.debug_profile_args_with(None, [slow, OSError()])
+        self.assertEqual((args, timeouts), ([], [5, 10]))
+        self.assertIn("netstat probe failed twice", err)
+        self.assertIn("outside the debug profile", err)
+
+    def test_the_profile_folder_defaults_to_the_windows_user_profile(self):
+        loupe.PROFILE_DIR = ""
+        saved = loupe.windows_env
+        loupe.windows_env = lambda name: {"USERPROFILE": "C:\\Users\\someone"}.get(name, "")
+        try:
+            self.assertEqual(loupe.debug_profile_dir(), self.PROFILE)
+            loupe.windows_env = lambda name: ""
+            self.assertEqual(loupe.debug_profile_dir(), "")
+        finally:
+            loupe.windows_env = saved
+
+    def test_debug_profile_args_off_windows_is_silent(self):
+        # Neither cmd.exe nor curl.exe on PATH: native Linux or macOS, so no
+        # profile arg, no netstat, no warning, whatever the probes would say.
+        listening = "  TCP    127.0.0.1:%s    0.0.0.0:0    LISTENING    4242\n" % loupe.DEBUG_PORT
+        for targets, netstat in ((None, []), (None, [listening]), ([], [])):
+            timeouts = []
+
+            def run(cmd, **kw):
+                timeouts.append(cmd)
+                return subprocess.CompletedProcess(cmd, 0, stdout=listening, stderr="")
+
+            saved = loupe.debug_targets, loupe.shutil.which, loupe.subprocess.run
+            loupe.debug_targets = lambda: targets
+            loupe.shutil.which = lambda name: None
+            loupe.subprocess.run = run
+            err = io.StringIO()
+            try:
+                with contextlib.redirect_stderr(err):
+                    args = loupe.debug_profile_args()
+            finally:
+                loupe.debug_targets, loupe.shutil.which, loupe.subprocess.run = saved
+            self.assertEqual((args, timeouts, err.getvalue()), ([], [], ""))
+
+    def test_the_debug_port_is_9223_under_wsl_and_9222_elsewhere(self):
+        script = ("import sys; sys.path.insert(0, %r); import loupe; "
+                  "print(loupe.WSL, loupe.DEBUG_PORT)" % SKILL)
+        env = dict(os.environ)
+        env.pop("LOUPE_DEBUG_PORT", None)
+        env.pop("WSL_DISTRO_NAME", None)
+        here = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True,
+                              env=env).stdout.split()
+        if here[0] == "False":
+            self.assertEqual(here[1], "9222")
+        env["LOUPE_DEBUG_PORT"] = "9333"
+        self.assertEqual(subprocess.run([sys.executable, "-c", script], capture_output=True,
+                                        text=True, env=env).stdout.split()[1], "9333")
+        if sys.platform != "darwin":
+            env.pop("LOUPE_DEBUG_PORT")
+            env["WSL_DISTRO_NAME"] = "Ubuntu"
+            self.assertEqual(subprocess.run([sys.executable, "-c", script], capture_output=True,
+                                            text=True, env=env).stdout.split(), ["True", "9223"])
+
+
+# An old-style page: rendered from a payload,
+# then hand-edited by later sessions (the dated h2 and its card).
+OLD_PAYLOAD = {
+    "title": "ABC-1033: The client wants a copy of the email",
+    "subtitle": "Handed over 2026-09-28 to the support team.",
+    "blocks": [
+        {"type": "facts", "label": "Where it stands",
+         "items": [["Ticket", "[ABC-1033](https://tracker.example.com/browse/ABC-1033)"],
+                   ["Status", "Posted, comment `817950`"]]},
+        {"type": "doc", "body": "## The client's reply\n\nThey asked **twice**.\n\n"
+                                "## Earlier round (2026-09-26 reopen), for reference\n\n"
+                                "- one\n- two\n\n## What's new since 2026-09-25\n\n"
+                                "| A | B |\n|---|---|\n| `x` | y |"},
+        {"type": "doc", "label": "Already sent (2026-09-27)", "body": "Comment `817950`."},
+        {"label": "Reply to the office manager", "meta": "Email ABC-1033",
+         "note": "Add the order number yourself.", "body": 'Hello,\n\n"quoted" and ```fenced```'},
+        {"type": "steps", "label": "Plan", "items": [{"title": "Ask", "status": "done"}]},
+    ],
+}
+HAND_EDIT = (
+    '<h2 style="margin:28px 0 8px">Follow-up 2026-10-05</h2>\n'
+    '<section class="card"><div class="card-head"><span class="label">'
+    "Follow-up 2026-10-05: the client answered (b) and (c)</span>"
+    '<span class="meta">re-check 15:05</span></div>'
+    '<div class="doc"><p>Re-check at 15:05.</p></div></section>\n'
+    '<section class="card">\n<div class="card-head"><span class="label">Follow-up to the client'
+    '</span><span class="meta">Chat</span></div>\n'
+    '<textarea spellcheck="true">Hello, thanks.</textarea>\n</section>\n')
+
+
+class Extract(unittest.TestCase):
+    def setUp(self):
+        page, _ = loupe.build(OLD_PAYLOAD)
+        self.page = page.replace("<footer", HAND_EDIT + "<footer", 1)
+        self.md = extract.page_to_markdown(self.page)
+
+    def test_title_facts_and_subtitle_lead(self):
+        self.assertTrue(self.md.startswith(
+            "# ABC-1033: The client wants a copy of the email\n\n"
+            "**Ticket:** [ABC-1033](https://tracker.example.com/browse/ABC-1033)\n"
+            "**Status:** Posted, comment `817950`\n\n"
+            "Handed over 2026-09-28 to the support team.\n"))
+
+    def test_headings_naming_a_day_become_dated_sections(self):
+        heads = re.findall(r"^#{2,3} .*$", self.md, re.M)
+        self.assertEqual(heads, [
+            "## The client's reply",
+            "## 2026-09-26 Earlier round (reopen), for reference",
+            "## What's new since 2026-09-25",
+            "## 2026-09-27 Already sent",
+            "## Plan",
+            "## 2026-10-05 Follow-up",
+            "### Follow-up: the client answered (b) and (c)",
+        ])
+
+    def test_drafts_become_fences_with_their_labels(self):
+        self.assertIn('````draft label="Reply to the office manager" meta="Email ABC-1033" '
+                      'note="Add the order number yourself."\nHello,\n\n"quoted" and '
+                      "```fenced```\n````", self.md)
+        self.assertIn('```draft label="Follow-up to the client" meta="Chat"\nHello, thanks.\n```',
+                      self.md)
+
+    def test_markdown_survives(self):
+        self.assertIn("They asked **twice**.", self.md)
+        self.assertIn("- one\n- two", self.md)
+        self.assertIn("| A | B |\n|---|---|\n| `x` | y |", self.md)
+        self.assertIn("- Ask (done)", self.md)
+
+    def test_round_trip_renders_the_same_drafts_and_dates(self):
+        (page, _), _, _ = quiet(loupe.build_notes, self.md)
+        self.assertEqual(re.findall(r"data-date=\"([^\"]+)\"", page),
+                         ["2026-09-26", "2026-09-27", "2026-10-05"])
+        old = [html.unescape(t) for t in re.findall(r"<textarea[^>]*>(.*?)</textarea>",
+                                                    self.page, re.S)]
+        new = [html.unescape(t) for t in re.findall(r"<textarea[^>]*>(.*?)</textarea>", page, re.S)]
+        self.assertEqual(new, old)
+
+    def test_a_step_details_code_fence_starts_its_own_line(self):
+        payload = {"title": "ABC-1 steps", "blocks": [
+            {"type": "steps", "label": "Plan", "items": [
+                {"title": "Replay it", "status": "done", "detail": "Run:\n\n```\nrun_report.sh -c x\n```\n\nNot used."},
+                {"title": "Then", "detail": "plain"}]},
+            {"label": "Reply", "body": "Hi"}]}
+        page, _ = loupe.build(payload)
+        md = extract.page_to_markdown(page)
+        self.assertIn("- Replay it (done): Run:\n\n```\nrun_report.sh -c x\n```\n\nNot used.\n\n"
+                      "- Then: plain", md)
+        (back, _), _, err = quiet(loupe.build_notes, md)
+        self.assertEqual(err, "")
+        self.assertEqual(back.count("<textarea"), 1)
+
+    def test_a_cards_meta_survives(self):
+        self.assertIn("## 2026-10-05 Follow-up\n\n### Follow-up: the client answered (b) and (c)"
+                      "\n\n*re-check 15:05*\n\nRe-check at 15:05.", self.md)
+
+    def test_a_page_rendered_from_notes_is_refused(self):
+        (page, _), _, _ = quiet(loupe.build_notes, NOTES)
+        with self.assertRaises(SystemExit) as caught:
+            extract.page_to_markdown(page)
+        self.assertIn("--from", str(caught.exception))
+
+    def test_a_notes_page_without_sections_keeps_its_title_exact(self):
+        # Nothing to refuse it on, and the header's Copy buttons stay out of the text.
+        for md, title in (("# ABC-9 Only facts\n\n- Status: open\n", "ABC-9 Only facts"),
+                          ("# ABC-9 Body\n\nsome text\n", "ABC-9 Body")):
+            (page, _), _, _ = quiet(loupe.build_notes, md)
+            self.assertIn('aria-label="Copy title"', page)
+            self.assertEqual(extract.page_to_markdown(page).split("\n")[0], "# " + title)
+
+    def test_not_a_loupe_page_is_refused(self):
+        with self.assertRaises(SystemExit):
+            extract.page_to_markdown("<html><body><p>hi</p></body></html>")
+
+
+GENERIC = """---
+title: From the frontmatter
+tags: shed
+---
+
+# Garden shed rebuild
+
+**Status:** WAITING: on the timber delivery
+**Budget:** 1,200
+
+Plain notes, no ticket anywhere.
+
+## Plan
+
+Undated, so it stays off the timeline.
+
+```stats
+14 of 20 | boards cut | 70 percent
+3 days | on site
+```
+
+## 2026-10-20 Ordered the timber
+
+Ordered from the yard.
+
+## 2026-10-22 09:30 Footing poured
+
+![The footing](shots/footing.png)
+
+## 2026-10-24 Framed the walls
+
+```draft label="To the supplier" meta="Email"
+Hello, the walls are up.
+```
+"""
+
+
+def png(path, width, height, rgb=(200, 120, 40)):
+    """A small solid PNG, written with the standard library."""
+    def chunk(kind, data):
+        return (struct.pack(">I", len(data)) + kind + data
+                + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF))
+    row = b"\x00" + bytes(rgb) * width
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as fh:
+        fh.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+                 + chunk(b"IDAT", zlib.compress(row * height)) + chunk(b"IEND", b""))
+
+
+class GenericMarkdown(unittest.TestCase):
+    """Any Markdown file gets the timeline: dated ## sections, no ticket key,
+    no warning."""
+
+    def setUp(self):
+        (self.page, _), _, self.err = quiet(loupe.build_notes, GENERIC, name="shed")
+
+    def test_dated_sections_and_the_timeline(self):
+        self.assertEqual(self.err, "")
+        self.assertEqual(sections(self.page), [
+            ' id="plan"',
+            ' id="2026-10-20-ordered-the-timber" data-date="2026-10-20" data-event="Ordered the timber"',
+            ' id="2026-10-22-09-30-footing-poured" data-date="2026-10-22"'
+            ' data-event="09:30 Footing poured" data-time="09:30"',
+            ' id="2026-10-24-framed-the-walls" data-date="2026-10-24" data-event="Framed the walls"',
+        ])
+        self.assertIn("id = 'loupe-timeline'", self.page)
+        self.assertNotIn("tracker", self.page)
+
+    def test_title_facts_banner_and_draft(self):
+        self.assertIn("<title>Garden shed rebuild</title>", self.page)
+        self.assertIn('<div class="state st-waiting"', self.page)
+        self.assertIn("<dt>Budget</dt><dd>1,200</dd>", self.page)
+        self.assertIn("<p>Plain notes, no ticket anywhere.</p>", self.page)
+        self.assertEqual(self.page.count("<textarea"), 1)
+
+    def test_frontmatter_is_dropped_and_its_title_stands_in(self):
+        self.assertNotIn("tags: shed", self.page)
+        title, _, _ = loupe.parse_notes(GENERIC.replace("# Garden shed rebuild\n", ""))
+        self.assertEqual(title, "From the frontmatter")
+        (page, _), _, _ = quiet(loupe.build_notes, "## 2026-10-01 x\n", name="plain-file")
+        self.assertIn("<title>plain-file</title>", page)
+
+    def test_md_channel_is_stable_and_per_path(self):
+        a = loupe.md_channel("/tmp/one/notes.md")
+        self.assertEqual(a, loupe.md_channel("/tmp/one/../one/notes.md"))
+        self.assertRegex(a, r"^md-notes-[0-9a-f]{8}$")
+        self.assertNotEqual(a, loupe.md_channel("/tmp/two/notes.md"))
+
+
+class StatsCompareMedia(unittest.TestCase):
+    """Stat tiles, before and after, images and video: as JSON blocks and as
+    Markdown, with local files copied beside the page."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="loupe-media-")
+        self.src = os.path.join(self.dir, "notes")
+        png(os.path.join(self.src, "shots", "before.png"), 4, 3)
+        png(os.path.join(self.src, "shots", "after.png"), 6, 5, (40, 120, 200))
+        with open(os.path.join(self.src, "clip.mp4"), "wb") as fh:
+            fh.write(b"\x00\x00\x00\x18ftypmp42")
+        with open(os.path.join(self.src, "secret.txt"), "w") as fh:
+            fh.write("not media")
+        self.folder = os.path.join(self.dir, "page.assets")
+
+    def tearDown(self):
+        shutil.rmtree(self.dir)
+
+    def assets(self):
+        return loupe.Assets(self.src, self.folder, "page.assets/")
+
+    def test_stats_tiles_from_a_fence_and_a_block(self):
+        fence = markdown.render("```stats\n14 of 20 | boards cut | 70 percent\n3 days | on site\n\n```")
+        self.assertEqual(fence, '<div class="stats">'
+                         '<div class="stat"><div class="stat-value">14 of 20</div>'
+                         '<div class="stat-label">boards cut</div><div class="stat-note">70 percent</div></div>'
+                         '<div class="stat"><div class="stat-value">3 days</div>'
+                         '<div class="stat-label">on site</div></div></div>')
+        page, _ = loupe.build({"blocks": [{"type": "stats", "items": [
+            {"value": "14 of 20", "label": "boards cut", "note": "70 percent"}, ["3 days", "on site"]]}]})
+        self.assertIn(fence, page)
+        self.assertIn(".stat-value {", page)
+        # A label puts the tiles in a card.
+        page, _ = loupe.build({"blocks": [{"type": "stats", "label": "Progress", "items": [["1", "x"]]}]})
+        self.assertIn('<span class="label">Progress</span>', page)
+        self.assertIn('<div class="card-pad"><div class="stats">', page)
+
+    def test_compare_copies_both_images_with_their_size(self):
+        assets = self.assets()
+        with markdown.media(assets):
+            out = markdown.render("```compare\nshots/before.png | Before: old\nshots/after.png\n```")
+        self.assertEqual(sorted(n.split("-", 1)[1] for n in os.listdir(self.folder)),
+                         ["after.png", "before.png"])
+        imgs = re.findall(r'<img class="media" src="page\.assets/([0-9a-f]{8}-\w+\.png)\?v=\d+" '
+                          r'alt="([^"]*)" width="(\d+)" height="(\d+)">', out)
+        self.assertEqual([(i[1], i[2], i[3]) for i in imgs], [("Before: old", "4", "3"), ("After", "6", "5")])
+        self.assertIn("<figcaption>Before: old</figcaption>", out)
+        self.assertIn("<figcaption>After</figcaption>", out)
+        self.assertTrue(out.startswith('<div class="compare"><figure class="compare-pane">'))
+
+    def test_a_compare_block_and_a_media_block(self):
+        page, _ = loupe.build({"blocks": [
+            {"type": "compare", "label": "Header", "items": [
+                {"src": "shots/before.png", "caption": "Old"}, ["shots/after.png", "New"]]},
+            {"type": "image", "src": "shots/after.png", "caption": "The *new* one"},
+            {"type": "video", "src": "clip.mp4", "caption": "Walkthrough"}]}, assets=self.assets())
+        self.assertIn('<span class="label">Header</span>', page)
+        self.assertEqual(page.count('<figure class="compare-pane">'), 2)
+        self.assertIn('alt="The new one"', page)
+        self.assertIn("<figcaption>The <em>new</em> one</figcaption>", page)
+        self.assertRegex(page, r'<video class="media" src="page\.assets/[0-9a-f]{8}-clip\.mp4\?v=\d+" '
+                               r'aria-label="Walkthrough" controls preload="metadata"></video>')
+
+    def test_images_and_video_in_markdown(self):
+        md = ("# Shots\n\n## 2026-10-01 Before and after\n\n![Old header](shots/before.png)\n\n"
+              "A clip: ![Demo](clip.mp4)\n\n![Notes](secret.txt) and ![Gone](shots/gone.png)\n")
+        (page, _), _, _ = quiet(loupe.build_notes, md, assets=self.assets())
+        self.assertRegex(page, r'<p><img class="media" src="page\.assets/[0-9a-f]{8}-before\.png\?v=\d+" '
+                               r'alt="Old header" width="4" height="3"></p>')
+        self.assertIn('aria-label="Demo" controls', page)
+        # Anything else is never copied, and says so; a missing file says that.
+        self.assertIn('<span class="media-missing">Not an image or video, so not copied: '
+                      'secret.txt</span>', page)
+        self.assertIn('<span class="media-missing">Image not found: shots/gone.png</span>', page)
+        self.assertFalse(any("secret" in n for n in os.listdir(self.folder)))
+        self.assertIn("img.media, video.media {", page)
+
+    def test_relative_paths_read_from_the_markdown_files_folder(self):
+        notes = os.path.join(self.src, "n.md")
+        with open(notes, "w", encoding="utf-8") as fh:
+            fh.write("# N\n\n![x](shots/after.png)\n")
+        os.makedirs(os.path.join(self.dir, "home"))
+        page_path = os.path.join(self.dir, "home", "page.html")
+        # Run from another folder: the path is the Markdown file's, not the cwd's.
+        res = subprocess.run([sys.executable, os.path.join(SKILL, "loupe.py"), notes,
+                              "--out", page_path], capture_output=True, text=True, cwd=self.dir,
+                             env=dict(os.environ, LOUPE_HOME=os.path.join(self.dir, "lh")))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        with open(page_path, encoding="utf-8") as fh:
+            page = fh.read()
+        name = re.search(r'src="\.loupe/page\.assets/([^"?]+)\?v=', page).group(1)
+        self.assertTrue(os.path.isfile(os.path.join(self.dir, "home", ".loupe", "page.assets", name)))
+
+    def test_a_changed_image_changes_the_page_and_unused_copies_go(self):
+        first = self.assets()
+        with markdown.media(first):
+            a = markdown.render("![x](shots/before.png)")
+        first.prune()
+        os.utime(os.path.join(self.src, "shots", "before.png"), (1, 2_000_000_000))
+        again = self.assets()
+        with markdown.media(again):
+            b = markdown.render("![x](shots/before.png)")
+        again.prune()
+        self.assertNotEqual(a, b)
+        # A render that points at nothing leaves no assets folder behind.
+        none = self.assets()
+        with markdown.media(none):
+            markdown.render("no pictures")
+        none.prune()
+        self.assertFalse(os.path.exists(self.folder))
+
+    def test_only_web_urls_and_paths_become_media(self):
+        out = markdown.render("![a](https://example.com/a.png) ![b](data:image/png;base64,xx) "
+                              "![c](javascript:alert(1)) ![d](file:///etc/x.png)")
+        self.assertIn('<img class="media" src="https://example.com/a.png" alt="a">', out)
+        self.assertEqual(out.count("<img"), 1)
+        # Any other scheme leaves only the alt text.
+        self.assertTrue(out.endswith("> b c) d</p>"), out)
+        for scheme in ("data:", "javascript:", "file:"):
+            self.assertNotIn(scheme, out)
+
+    def test_emphasis_never_reaches_into_an_image_path(self):
+        out = markdown.render("![shot](my_new_shot_1.png) and _this_")
+        self.assertIn('src="my_new_shot_1.png"', out)
+        self.assertIn("<em>this</em>", out)
+        self.assertEqual(markdown.plain("see ![the shot](a.png) here"), "see the shot here")
+
+    def test_pages_without_media_carry_no_media_css(self):
+        page, _ = loupe.build({"blocks": [{"type": "doc", "body": "plain"}]})
+        self.assertNotIn(".stat-value", page)
+        self.assertNotIn("img.media", page)
+
+    def test_image_size_reads_png_gif_and_jpeg_headers(self):
+        path = os.path.join(self.dir, "x.png")
+        png(path, 7, 9)
+        self.assertEqual(loupe.image_size(path), (7, 9))
+        gif = os.path.join(self.dir, "x.gif")
+        with open(gif, "wb") as fh:
+            fh.write(b"GIF89a" + struct.pack("<HH", 11, 13) + b"\x00" * 8)
+        self.assertEqual(loupe.image_size(gif), (11, 13))
+        jpg = os.path.join(self.dir, "x.jpg")
+        with open(jpg, "wb") as fh:
+            fh.write(b"\xff\xd8" + b"\xff\xe0" + struct.pack(">H", 4) + b"ab"
+                     + b"\xff\xc0" + struct.pack(">HBHH", 11, 8, 21, 17) + b"\x00" * 6)
+        self.assertEqual(loupe.image_size(jpg), (17, 21))
+        with open(path, "wb") as fh:
+            fh.write(b"nope")
+        self.assertIsNone(loupe.image_size(path))
+
+
+@unittest.skipUnless(shutil.which("node"), "node not installed")
+class ExtensionTrace(unittest.TestCase):
+    def test_the_tab_group_worker(self):
+        res = subprocess.run(["node", os.path.join(HERE, "extension_trace.mjs")],
+                             capture_output=True, text=True, timeout=60)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertTrue(res.stdout.rstrip().endswith("ok"), res.stdout)
+
+
+def headless_browser():
+    """A Chromium browser to run pages in headless, and whether it is Windows
+    Chrome reached from WSL (paths then go through wslpath). Its profile is a
+    throwaway folder, so it never touches a browser the user has open."""
+    if os.environ.get("LOUPE_TEST_BROWSER"):
+        return os.environ["LOUPE_TEST_BROWSER"], False
+    windows = next((p for p in loupe.CHROME_PATHS if os.path.isfile(p)), None)
+    if windows and shutil.which("wslpath"):
+        return windows, True
+    for path in ("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                 "/Applications/Chromium.app/Contents/MacOS/Chromium"):
+        if os.path.isfile(path):
+            return path, False
+    for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser"):
+        if shutil.which(name):
+            return shutil.which(name), False
+    return None, False
+
+
+CHROME, ON_WINDOWS = headless_browser()
+
+
+@unittest.skipUnless(CHROME, "no headless Chromium browser found; set LOUPE_TEST_BROWSER")
+class Headless(unittest.TestCase):
+    """The timeline as the browser builds it: order, days, latest, click to scroll."""
+
+    def setUp(self):
+        with_tracker(self)
+
+    PROBE = """<script>
+setTimeout(function () {
+  var rows = [].map.call(document.querySelectorAll('#loupe-timeline .tl-item'), function (a) {
+    return [a.closest('.tl-day').querySelector('time').getAttribute('datetime'),
+            a.querySelector('.tl-label').textContent, a.getAttribute('href'), a.parentNode.className];
+  });
+  var heads = [].map.call(document.querySelectorAll('#loupe-timeline .tl-when'), function (w) {
+    return [w.querySelector('time').textContent, w.querySelectorAll('.tl-age').length];
+  });
+  var sum = document.querySelector('#loupe-timeline summary');
+  var latest = sum.querySelector('.tl-latest').textContent;
+  sum.focus();
+  sum.click();
+  var rail = {tabIndex: sum.tabIndex, open: sum.parentNode.open};
+  var link = document.querySelectorAll('#loupe-timeline .tl-item')[1];
+  var el = document.getElementById(link.getAttribute('href').slice(1));
+  link.click();
+  setTimeout(function () {
+    var cur = document.querySelectorAll('#loupe-timeline .is-current .tl-item');
+    var head = document.querySelector('header.page').getBoundingClientRect();
+    document.body.setAttribute('data-probe', JSON.stringify({
+      rows: rows, heads: heads, latest: latest, rail: rail, flash: el.classList.contains('tl-flash'),
+      current: [].map.call(cur, function (a) { return a.getAttribute('href'); }),
+      top: Math.round(el.getBoundingClientRect().top), hash: location.hash,
+      head: [Math.round(head.top), Math.round(head.bottom)], scrolled: window.scrollY}));
+  }, 1200);
+}, 200);
+</script></body>"""
+
+    # --dump-dom runs no animation frames, and the scrollspy waits on one.
+    # Some headless builds (Edge on macOS) never advance a smooth scroll under
+    # virtual time either, so a smooth scroll lands at once: where it lands is
+    # what the tests check, not how it gets there.
+    RAF = """<script>window.requestAnimationFrame = function (f) { return setTimeout(f, 16); };
+var loupeSiv = Element.prototype.scrollIntoView;
+Element.prototype.scrollIntoView = function (o) {
+  return loupeSiv.call(this, o && typeof o === 'object' ? Object.assign({}, o, {behavior: 'auto'}) : o);
+};</script>"""
+
+    KEYS = """<script>
+setTimeout(function () {
+  var nav = document.getElementById('loupe-timeline');
+  var rail = {right: Math.ceil(nav.getBoundingClientRect().right), inner: window.innerWidth,
+              view: document.documentElement.clientWidth, position: getComputedStyle(nav).position};
+  var row = document.querySelector('#loupe-timeline .tl-item');
+  row.focus();
+  row.click();
+  setTimeout(function () {
+    row.dispatchEvent(new KeyboardEvent('keydown', {key: 'End', bubbles: true}));
+    window.scrollTo(0, document.documentElement.scrollHeight);
+    setTimeout(function () {
+      var cur = document.querySelector('#loupe-timeline .is-current .tl-item');
+      document.body.setAttribute('data-probe', JSON.stringify({
+        rail: rail, current: cur && cur.getAttribute('href')}));
+    }, 300);
+  }, 1200);
+}, 200);
+</script></body>"""
+
+    NARROW = """<script>
+setTimeout(function () {
+  window.scrollTo(0, 1500);
+  setTimeout(function () {
+    var head = document.querySelector('header.page').getBoundingClientRect();
+    var bar = document.getElementById('loupe-timeline').getBoundingClientRect();
+    document.body.setAttribute('data-probe', JSON.stringify({
+      scrolled: window.scrollY, head: [Math.round(head.top), Math.round(head.bottom)],
+      bar: Math.round(bar.top)}));
+  }, 300);
+}, 200);
+</script></body>"""
+
+    # Scroll down the page 10px at a time; at each stop, where the highlighted
+    # section starts and ends against the bottom of the pinned header and bar.
+    SPY = """<script>
+setTimeout(function () {
+  var stops = [], y = 0;
+  function step() {
+    var cur = document.querySelector('#loupe-timeline .is-current .tl-item');
+    var cover = document.querySelector('header.page').getBoundingClientRect().bottom;
+    var nav = document.getElementById('loupe-timeline');
+    if (getComputedStyle(nav).position !== 'fixed') { cover = Math.max(cover, nav.getBoundingClientRect().bottom); }
+    var el = cur && document.getElementById(cur.getAttribute('href').slice(1));
+    var r = el && el.getBoundingClientRect();
+    // Unrounded: a section a fraction of a pixel below the cover still shows.
+    stops.push([window.scrollY, cur && cur.getAttribute('href'),
+                r ? r.bottom : null, cover, r ? Math.round(r.top) : null]);
+    y += 10;
+    if (y > document.documentElement.scrollHeight) {
+      document.body.setAttribute('data-probe', JSON.stringify({stops: stops}));
+      return;
+    }
+    go();
+  }
+  // --dump-dom fires no scroll event of its own.
+  function go() { window.scrollTo(0, y); window.dispatchEvent(new Event('scroll')); setTimeout(step, 20); }
+  go();
+}, 200);
+</script></body>"""
+
+    # Click the row of the first dated section on the page, then scroll a
+    # little by hand: which row is highlighted.
+    FIRST = """<script>
+setTimeout(function () {
+  var id = document.querySelector('.wrap [data-date][id]').id;
+  var row = document.querySelector('#loupe-timeline .tl-item[href="#' + id + '"]');
+  row.click();
+  setTimeout(function () {
+    document.body.dispatchEvent(new WheelEvent('wheel', {bubbles: true}));
+    window.scrollBy(0, 5);
+    window.dispatchEvent(new Event('scroll'));
+    setTimeout(function () {
+      var cur = document.querySelector('#loupe-timeline .is-current .tl-item');
+      document.body.setAttribute('data-probe', JSON.stringify({
+        clicked: row.getAttribute('href'), current: cur && cur.getAttribute('href')}));
+    }, 300);
+  }, 1200);
+}, 200);
+</script></body>"""
+
+    TIPS = """<script>
+setTimeout(function () {
+  var tip = document.getElementById('loupe-tip');
+  var tips = [].map.call(document.querySelectorAll('#loupe-timeline .tl-when'), function (w) {
+    w.focus();
+    var shown = tip.classList.contains('is-shown');
+    w.blur();
+    return [w.querySelector('time').textContent, tip.textContent, shown, tip.classList.contains('is-shown')];
+  });
+  var head = document.querySelector('#loupe-timeline .tl-when');
+  head.dispatchEvent(new MouseEvent('mouseenter'));
+  var hover = tip.classList.contains('is-shown');
+  head.dispatchEvent(new MouseEvent('mouseleave'));
+  document.body.setAttribute('data-probe', JSON.stringify({
+    tips: tips, hover: [hover, tip.classList.contains('is-shown')], tabIndex: head.tabIndex,
+    rowTitle: document.querySelector('#loupe-timeline .tl-item').title}));
+}, 200);
+</script></body>"""
+
+    # Every copy button on the page, clicked in turn, against a clipboard that
+    # records what it is handed (headless Chrome cannot read the real one).
+    # Each code block is also scrolled sideways: its button must not move.
+    COPY = """<script>
+var copied = [];
+Object.defineProperty(navigator, 'clipboard', {value: {writeText: function (t) {
+  copied.push(t); return Promise.resolve(); }}});
+var exec = document.execCommand.bind(document);
+document.execCommand = function (cmd) {
+  if (cmd === 'copy') { copied.push(document.activeElement.value); return true; }
+  return exec.apply(null, arguments);
+};
+setTimeout(function () {
+  var blocks = [].map.call(document.querySelectorAll('.code-block'), function (wrap) {
+    var btn = wrap.querySelector('button'), pre = wrap.querySelector('pre');
+    var code = pre.querySelector('code').getBoundingClientRect();
+    var before = btn.getBoundingClientRect();
+    pre.scrollLeft = 400;
+    var after = btn.getBoundingClientRect(), box = pre.getBoundingClientRect();
+    btn.focus();
+    return {label: btn.getAttribute('aria-label'), focused: document.activeElement === btn,
+            scrolled: pre.scrollLeft, moved: [after.left - before.left, after.top - before.top],
+            inside: after.right <= box.right && after.top >= box.top,
+            corner: [Math.round(box.right - after.right), Math.round(after.top - box.top)],
+            clear: after.bottom <= code.top};
+  });
+  var btns = document.querySelectorAll('[data-copy]');
+  // An icon button reads as its tooltip and the icon it shows.
+  function label(b) {
+    if (!b.querySelector('svg')) { return b.textContent; }
+    var shown = [].filter.call(b.querySelectorAll('svg'), function (svg) {
+      return getComputedStyle(svg).display !== 'none'; });
+    return [b.title].concat(shown.map(function (svg) { return svg.getAttribute('class'); }));
+  }
+  [].forEach.call(btns, function (b) { b.click(); });
+  setTimeout(function () {
+    var labels = [].map.call(btns, label);
+    setTimeout(function () {
+      document.body.setAttribute('data-probe', JSON.stringify({blocks: blocks, copied: copied,
+        labels: labels, after: [].map.call(btns, label)}));
+    }, 1500);
+  }, 300);
+}, 200);
+</script></body>"""
+
+    # The header's title as wrapped: its Copy button on the same line as the
+    # title's last word, and the header no wider than the window.
+    HEAD = """<script>
+setTimeout(function () {
+  var head = document.querySelector('header.page'), btn = head.querySelector('h1 button');
+  var range = document.createRange();
+  range.selectNodeContents(btn.previousSibling);
+  var rects = range.getClientRects(), last = rects[rects.length - 1];
+  var b = btn.getBoundingClientRect();
+  document.body.setAttribute('data-probe', JSON.stringify({
+    sameLine: b.top < last.bottom && b.bottom > last.top, fits: head.scrollWidth <= head.clientWidth,
+    page: document.documentElement.scrollWidth <= document.documentElement.clientWidth}));
+}, 200);
+</script></body>"""
+
+    # The code box as the browser draws it, wherever the fence landed:
+    # boxed, scrolling sideways inside its card, its button fixed in the corner.
+    BOX = """<script>
+setTimeout(function () {
+  var blocks = [].map.call(document.querySelectorAll('.code-block'), function (wrap) {
+    var btn = wrap.querySelector('button'), pre = wrap.querySelector('pre');
+    var st = getComputedStyle(pre), card = wrap.closest('.card').getBoundingClientRect();
+    var before = btn.getBoundingClientRect();
+    pre.scrollLeft = 400;
+    var after = btn.getBoundingClientRect(), box = pre.getBoundingClientRect();
+    return {overflow: st.overflowX, background: st.backgroundColor, border: st.borderTopWidth,
+            wide: pre.scrollWidth > pre.clientWidth, scrolled: pre.scrollLeft,
+            moved: [after.left - before.left, after.top - before.top],
+            inside: after.right <= box.right && after.top >= box.top,
+            inCard: box.right <= card.right && box.left >= card.left};
+  });
+  document.body.setAttribute('data-probe', JSON.stringify({blocks: blocks}));
+}, 200);
+</script></body>"""
+
+    # No clipboard at all: the button says Ctrl+C and leaves the code selected.
+    NOCOPY = """<script>
+Object.defineProperty(navigator, 'clipboard', {value: {writeText: function () {
+  return Promise.reject(new Error('denied')); }}});
+document.execCommand = function () { return false; };
+setTimeout(function () {
+  var btn = document.querySelector('.code-block button');
+  btn.click();
+  setTimeout(function () {
+    document.body.setAttribute('data-probe', JSON.stringify({label: btn.textContent,
+      selected: String(window.getSelection())}));
+  }, 300);
+}, 200);
+</script></body>"""
+
+    LONG = "SELECT id, data_listing FROM orders WHERE " + " AND ".join(
+        "col_%d = 'x'" % n for n in range(30)) + ";"
+    SQL = ("-- DB: orders listing | <prod> & \"quoted\"\n" + LONG +
+           "\n\n    UPDATE orders SET a = 1  \n  WHERE id = 7;")
+
+    # Undated sections between dated ones, as a ticket's notes often have.
+    GAPS = """# ABC-2 Gaps
+
+**Outcome:** Asked the supplier 2026-09-29.
+
+## Detail
+
+Nothing new from the supplier.
+
+## 2026-10-05 Follow-up
+
+Nothing new from the supplier.
+
+## Ticket
+
+Nothing new from the supplier.
+
+## What is going on
+
+Nothing new from the supplier.
+
+## 2026-10-02 Verification
+
+Nothing new from the supplier.
+
+## Caveats
+
+Nothing new from the supplier.
+
+## 2026-10-06 Asked the roofer
+
+Nothing new from the supplier.
+
+## 2026-10-07 Second follow-up
+
+Nothing new from the supplier.
+"""
+
+    TIMED = """# ABC-1 Times
+
+## 2026-09-30 9:05 AM Asked the supplier
+
+## 2026-09-28 Investigation
+
+## 2026-09-29 18:19 Escalated
+
+## 2026-09-30 14:05 Replied
+"""
+
+    def probe(self, probe, size="1440,900", md=NOTES, budget=5000, page=None):
+        tmp = tempfile.mkdtemp(prefix="loupe-chrome-")
+        try:
+            filler = "\n\n".join(["Filler paragraph."] * 60)
+            md = md.replace("Nothing new from the supplier.", filler).replace(
+                "Date last, still a dated section.", filler)
+            if page is None:
+                (page, _), _, _ = quiet(loupe.build_notes, md)
+            path = os.path.join(tmp, "probe.html")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(page.replace("</body>", self.RAF + probe))
+
+            def win(p):
+                if not ON_WINDOWS:
+                    return p
+                return subprocess.run(["wslpath", "-w", p], capture_output=True,
+                                      text=True, check=True).stdout.strip()
+
+            url = ("file:" + win(path).replace("\\", "/")) if ON_WINDOWS else "file://" + path
+            dom = subprocess.run(
+                [CHROME, "--headless=new", "--disable-gpu", "--no-first-run",
+                 "--no-default-browser-check", "--user-data-dir=" + win(os.path.join(tmp, "profile")),
+                 "--window-size=" + size, "--virtual-time-budget=%d" % budget, "--dump-dom", url],
+                capture_output=True, text=True, timeout=90,
+                cwd="/mnt/c" if ON_WINDOWS else None).stdout
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        found = re.search(r'data-probe="([^"]*)"', dom)
+        self.assertIsNotNone(found, "probe did not run")
+        return json.loads(html.unescape(found.group(1)))
+
+    def test_timeline_in_chrome(self):
+        probe = self.probe(self.PROBE)
+        self.assertEqual(probe["rows"], [
+            ["2026-09-28", "Investigation", "#2026-09-28-investigation", "tl-event"],
+            ["2026-09-29", "Asked the supplier (roofing)",
+             "#2026-09-29-asked-the-supplier-roofing", "tl-event"],
+            ["2026-10-01", "Relayed the answer, message 819692",
+             "#2026-10-01-relayed-the-answer-message-819692", "tl-event"],
+            ["2026-10-01", "Relayed the answer, message 819692",
+             "#2026-10-01-relayed-the-answer-message-819692-2", "tl-event"],
+            ["2026-10-05", "Follow-up drafted", "#2026-10-05-follow-up-drafted",
+             "tl-event is-newest"],
+        ])
+        # Same-day events share one date, written once. Under it, the year
+        # once 2026 is past, and how long ago only for the newest day.
+        past = int(datetime.date.today().year != 2026)
+        self.assertEqual(probe["heads"], [["28 Sep", past], ["29 Sep", past], ["1 Oct", past],
+                                          ["5 Oct", past + 1]])
+        self.assertTrue(probe["latest"].startswith("Latest: Follow-up drafted, "), probe["latest"])
+        # The clicked row is the one the scrollspy highlights.
+        self.assertEqual(probe["current"], ["#2026-09-29-asked-the-supplier-roofing"])
+        self.assertTrue(probe["flash"])
+        # The header stays pinned at the top, and the section lands just clear of it.
+        self.assertGreater(probe["scrolled"], 0)
+        self.assertEqual(probe["head"][0], 0)
+        self.assertLess(abs(probe["top"] - probe["head"][1] - 24), 4)
+        self.assertEqual(probe["hash"], "")
+        # Wide, the rail's summary is a title: not tabbable, and a click does not fold it.
+        self.assertEqual(probe["rail"], {"tabIndex": -1, "open": True})
+
+    def test_a_scroll_key_unpins_and_the_rail_fits_just_past_the_breakpoint(self):
+        # The window frame takes up to 16px (Windows), so innerWidth is just
+        # past 1360, the rail's first width.
+        probe = self.probe(self.KEYS, size="1376,900")
+        rail = probe["rail"]
+        self.assertTrue(1360 <= rail["inner"] <= 1376, rail)
+        self.assertEqual(rail["position"], "fixed")
+        self.assertLessEqual(rail["right"], rail["view"] - 16)
+        # Focus is still on the clicked row; End scrolls the page all the same.
+        self.assertEqual(probe["current"], "#2026-10-01-relayed-the-answer-message-819692-2")
+
+    def test_narrow_the_bar_sticks_just_below_the_pinned_header(self):
+        probe = self.probe(self.NARROW, size="900,900")
+        self.assertGreater(probe["scrolled"], 0)
+        self.assertEqual(probe["head"][0], 0)
+        self.assertLess(abs(probe["bar"] - probe["head"][1]), 2)
+
+    def test_short_and_narrow_the_highlight_is_never_hidden_under_the_header(self):
+        # GAPS is the page that hides it at 500x705, NOTES at 884x405.
+        for md, size in itertools.product((NOTES, self.GAPS), ("500,705", "884,405")):
+            stops = self.probe(self.SPY, size=size, md=md, budget=60000)["stops"]
+            self.assertTrue(any(s[1] for s in stops), size)
+            for scrolled, href, bottom, cover, top in stops:
+                if href:
+                    self.assertGreater(bottom, cover, (md[:8], size, scrolled, href))
+
+    def test_in_an_undated_stretch_nothing_is_highlighted(self):
+        stops = self.probe(self.SPY, md=self.GAPS, budget=60000)["stops"]
+        # The next dated section is never taken while it is still well down
+        # the window: only in the gap just after the one above slid away.
+        for scrolled, href, bottom, cover, top in stops:
+            if href:
+                self.assertLessEqual(top, 200, (scrolled, href))
+        # Reading "Ticket" or "Caveats", nothing; each dated section, its row.
+        hrefs = [s[1] for s in stops]
+        runs = [h for i, h in enumerate(hrefs) if i == 0 or h != hrefs[i - 1]]
+        self.assertEqual(runs, [None, "#2026-10-05-follow-up", None, "#2026-10-02-verification", None,
+                                "#2026-10-06-asked-the-roofer", "#2026-10-07-second-follow-up"])
+
+    def test_narrow_a_clicked_first_section_stays_highlighted_after_a_hand_scroll(self):
+        for size in ("500,705", "884,405"):
+            probe = self.probe(self.FIRST, size=size)
+            self.assertEqual(probe["current"], probe["clicked"], size)
+
+    def test_a_date_shows_its_full_date_and_time_on_hover_or_focus(self):
+        probe = self.probe(self.TIPS, md=self.TIMED)
+        age = r"(today|yesterday|tomorrow|in \d+ days?|\d+ (day|week|month|year)s? ago)"
+        tips = probe["tips"]
+        self.assertEqual([t[0] for t in tips], ["28 Sep", "29 Sep", "30 Sep"])
+        # Shown while focused, hidden once focus leaves.
+        self.assertEqual([t[2:] for t in tips], [[True, False]] * 3)
+        # No time in the heading: the full date, no invented time.
+        self.assertRegex(tips[0][1], r"^Monday, 28 September 2026 · %s$" % age)
+        # One time: written in, as in the notes.
+        self.assertRegex(tips[1][1], r"^Tuesday, 29 September 2026, 18:19 · %s$" % age)
+        # Different times on one day: each time and label on its own line.
+        self.assertRegex(tips[2][1], r"^Wednesday, 30 September 2026 · %s\n"
+                                     r"09:05 Asked the supplier\n14:05 Replied$" % age)
+        self.assertEqual(probe["hover"], [True, False])
+        self.assertEqual(probe["tabIndex"], 0)
+        # The row keeps its own tooltip.
+        self.assertRegex(probe["rowTitle"], r"^Investigation\nMon 28 Sep(, | 2026, )")
+
+    def check_copy(self, probe, expected, icons=0):
+        self.assertEqual(probe["copied"], expected)
+        # The header's icons turn to a check, the rest say Copied; then each
+        # goes back, the icons to the copy icon and their own tooltip.
+        self.assertEqual(probe["labels"][:icons], [["Copied", "icon-done"]] * icons)
+        self.assertEqual(probe["labels"][icons:], ["Copied"] * (len(expected) - icons))
+        self.assertEqual(probe["after"][:icons],
+                         [["Copy the title", "icon-copy"], ["Copy the ticket link", "icon-copy"]][:icons])
+        self.assertEqual(probe["after"][icons:], ["Copy"] * (len(expected) - icons))
+        for b in probe["blocks"]:
+            self.assertEqual((b["label"], b["focused"], b["inside"], b["clear"]),
+                             ("Copy code", True, True, True), b)
+            self.assertEqual(b["moved"], [0, 0], b)
+            self.assertLess(max(b["corner"]), 12, b)
+        # The long line really scrolls, and its button stayed put through it.
+        self.assertGreater(probe["blocks"][0]["scrolled"], 0)
+
+    def test_a_code_blocks_button_copies_its_exact_text(self):
+        md = ("# ABC-3 Copy\n\n## 2026-10-01 Queries\n\n```sql\n%s\n```\n\n"
+              '```draft label="Reply"\nHi,\n\nsee below\n```\n\n~~~\nsecond\n~~~\n' % self.SQL)
+        probe = self.probe(self.COPY, md=md)
+        # The header's two first: no card around them, so each copies its data-raw.
+        self.check_copy(probe, ["ABC-3 Copy", TRACKER + "ABC-3",
+                                self.SQL, "Hi,\n\nsee below", "second"], icons=2)
+
+    def test_the_title_wraps_with_its_copy_button_and_never_overflows(self):
+        # At 836 the last word ends the line, where a plain break would leave
+        # the button alone below; 500 is the narrowest headless Chrome goes.
+        long = "ABC-9 Broken link https://example.com/a/very/long/path/that/never/breaks/x"
+        for title, size in (("ABC-1099 Example Garden Centre: Site traffic shows 0 returning "
+                             "visitors", "836,800"), (long, "500,800"), (long, "836,800")):
+            probe = self.probe(self.HEAD, size=size, md="# %s\n\n## 2026-10-01 x\n\ny\n" % title)
+            self.assertTrue(probe["sameLine"], (size, title, probe))
+            self.assertTrue(probe["fits"] and probe["page"], (size, title, probe))
+
+    def test_a_payload_pages_code_copies_the_same(self):
+        page, _ = loupe.build({"title": "Plan", "blocks": [
+            {"type": "doc", "label": "Queries", "body": "```sql\n%s\n```" % self.SQL},
+            {"label": "Reply", "body": "Hi"},
+        ]})
+        probe = self.probe(self.COPY, page=page)
+        self.check_copy(probe, [self.SQL, "Hi"])
+
+    def test_a_fence_in_a_step_detail_is_boxed_and_scrolls(self):
+        page, _ = loupe.build({"title": "Plan", "blocks": [{"type": "steps", "items": [
+            {"title": "Run it", "detail": "```sql\n%s\n```" % self.LONG}]}]})
+        blocks = self.probe(self.BOX, page=page)["blocks"]
+        self.assertEqual(len(blocks), 1)
+        b = blocks[0]
+        self.assertEqual(b["overflow"], "auto", b)
+        self.assertNotIn(b["background"], ("rgba(0, 0, 0, 0)", "transparent"), b)
+        self.assertEqual(b["border"], "1px", b)
+        self.assertTrue(b["wide"] and b["scrolled"] > 0, b)
+        self.assertEqual(b["moved"], [0, 0], b)
+        self.assertTrue(b["inside"] and b["inCard"], b)
+
+    def test_without_a_clipboard_the_code_is_left_selected(self):
+        md = "# ABC-4 Copy\n\n## 2026-10-01 Query\n\n```sql\n%s\n```\n" % self.SQL
+        probe = self.probe(self.NOCOPY, md=md)
+        self.assertEqual(probe, {"label": "Press Ctrl+C", "selected": self.SQL})
+
+
+if __name__ == "__main__":
+    unittest.main()

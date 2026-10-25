@@ -1,6 +1,6 @@
 ---
 name: loupe
-description: Show the current work as a consistent HTML page in the browser, rendered from a markdown file, with a floating timeline of progress and changes. Re-running on the same file refreshes the already-open tab instead of opening a new one. Use when the user says "loupe it", "loupe this", "/loupe", "show it in loupe", or asks to see the plan, status, or log as a page.
+description: Put agent output in front of the user as a styled local HTML page in their browser, rendered from a markdown file (or a JSON block list), with a floating timeline of the file's dated sections, editable draft boxes with copy buttons, facts, stat tiles, before and after images, and video. Re-rendering refreshes the already-open tab instead of opening a new one. Use when the user says "loupe it", "loupe this", "put this in loupe", "show me", "/loupe", "open that in the browser", when you have written drafts they will paste elsewhere, or when a plan or writeup is long enough that scrolling the terminal for it would be awkward.
 user-invocable: true
 allowed-tools:
   - Read
@@ -22,21 +22,15 @@ tracked in, per the method): `$ARGUMENTS`
 
 ## Running the renderer
 
-The renderer lives in this skill's folder:
-
 ```sh
-~/.claude/skills/loupe/bin/loupe render <file.md>
-~/.claude/skills/loupe/bin/loupe list
-~/.claude/skills/loupe/bin/loupe stop
+python3 ~/.claude/skills/loupe/loupe.py <file.md>          # render
+python3 ~/.claude/skills/loupe/loupe.py <file.md> --open   # render and show it
 ```
 
-If it exits with `dependencies missing`, run the install it prints
-(`pnpm install --dir ~/.claude/skills/loupe`) once, then render again. If the
-skill is installed somewhere other than `~/.claude/skills/loupe/`, use
-`bin/loupe` from this skill's folder instead.
+Pass `--open` only when the user asked to see the page ("loupe it", "show
+me"). If the skill is installed somewhere other than `~/.claude/skills/loupe/`,
+use `loupe.py` from this skill's folder instead. For a quick JSON page, write
+the payload to the session scratchpad and pass its path.
 
-Add `--open` to force a new tab (for example after the user closed it), or
-`--no-open` when no browser may be opened.
-
-Use `Write`/`Edit` to update the markdown and `Bash` to run `loupe render`.
-Never write or edit the generated HTML.
+Use `Write`/`Edit` to update the markdown and `Bash` to run `loupe.py`. Never
+write or edit the generated HTML.

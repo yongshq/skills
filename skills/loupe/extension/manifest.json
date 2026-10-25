@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "Loupe tab group",
+  "version": "1.2.0",
+  "description": "Gathers every loupe page into one browser window, inside one tab group titled \"Loupe Artifacts\".",
+  "permissions": ["tabs", "tabGroups"],
+  "host_permissions": ["file:///*"],
+  "background": {
+    "service_worker": "background.js"
+  }
+}

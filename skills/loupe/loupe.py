@@ -1,0 +1,2977 @@
+#!/usr/bin/env python3
+"""loupe - render agent output as a local HTML review page and open it in the browser.
+
+Usage:
+    python3 loupe.py notes.md [--out PATH] [--open] [--force]
+    python3 loupe.py payload.json [--open] [--out PATH] [--channel NAME]
+    cat payload.json | python3 loupe.py - [--open]
+    python3 loupe.py --extract PAGE.html > notes.md
+    python3 loupe.py --install-extension [PATH]
+    python3 loupe.py --which-browser
+
+Writes the page and prints its path. Pass --open to also launch a browser,
+and only when the user has asked to see it. A Markdown file (.md, or any
+file passed with --from) renders with a timeline of its dated sections; it
+is refused when its dated sections are out of order, unless --force. A JSON
+payload renders the block list. --extract prints best-effort notes Markdown
+recovered from an existing page, for migrating it. --install-extension
+copies the tab group extension to where the browser loads it from.
+
+See loupe.md for the Markdown conventions and the payload schema.
+"""
+
+import contextlib
+import glob
+import hashlib
+import html
+import io
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import textwrap
+import time
+import urllib.parse
+import urllib.request
+from datetime import datetime
+
+sys.dont_write_bytecode = True  # keep the skill directory free of __pycache__
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import extract  # noqa: E402
+import markdown  # noqa: E402
+
+# Everything loupe keeps lives under one folder: the pages, the browser
+# config, and the extension copy. LOUPE_HOME moves it (tests use it).
+LOUPE_HOME = os.path.abspath(os.path.expanduser(os.environ.get("LOUPE_HOME") or "~/.loupe"))
+CACHE_DIR = os.path.join(LOUPE_HOME, "pages")
+CONFIG_FILE = os.path.join(LOUPE_HOME, "config.json")
+
+STATUS_LABELS = {
+    "done": "done",
+    "now": "in progress",
+    "next": "next",
+    "blocked": "blocked",
+    "skip": "skipped",
+}
+
+# "READY", "BLOCKED: two writes first", "WAITING - on the supplier": the state word, then the rest.
+STATE_VALUE = re.compile(r"^\s*(READY|BLOCKED|WAITING)\b[\s:,.\-]*(.*)$", re.I | re.S)
+
+PAGE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<style>
+  :root {
+    --bg: #f7f6f3;
+    --panel: #ffffff;
+    --sunken: #f2f0ec;
+    --border: #e2ded7;
+    --border-strong: #cdc7bd;
+    --text: #24211d;
+    --muted: #6f6a63;
+    --faint: #9a938a;
+    --accent: #b4530a;
+    --accent-soft: #fdf0e4;
+    --ok: #2f7d52;
+    --ok-soft: #e8f4ec;
+    --danger: #b3341f;
+    --danger-soft: #fcecea;
+    --shadow: 0 1px 2px rgba(32,28,24,.05), 0 6px 18px rgba(32,28,24,.05);
+    --radius: 12px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #16171a;
+      --panel: #1e2024;
+      --sunken: #17191c;
+      --border: #2e3238;
+      --border-strong: #414750;
+      --text: #e7e5e1;
+      --muted: #a3a8b0;
+      --faint: #6f757d;
+      --accent: #e8935a;
+      --accent-soft: #2f2119;
+      --ok: #6dc08c;
+      --ok-soft: #1c2a22;
+      --danger: #e5796a;
+      --danger-soft: #2d1d1a;
+      --shadow: 0 1px 2px rgba(0,0,0,.3), 0 6px 20px rgba(0,0,0,.25);
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 15px/1.6 ui-sans-serif, -apple-system, "Segoe UI", Inter, Roboto, "Helvetica Neue", Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 820px; margin: 0 auto; padding: 40px 20px 96px; }
+
+  header.page { margin-bottom: 28px; }
+  header.page h1 { margin: 0 0 6px; font-size: 23px; font-weight: 650; letter-spacing: -.015em; }
+  header.page p { margin: 0; color: var(--muted); font-size: 14px; max-width: 64ch; }
+  .stamp { margin-top: 10px; font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; }
+
+  .note {
+    margin: 0 0 18px; padding: 12px 14px;
+    border-left: 2px solid var(--border-strong);
+    color: var(--muted); font-size: 14px; white-space: pre-wrap;
+  }
+
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    margin-bottom: 18px;
+    overflow: hidden;
+  }
+  .card-head {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    padding: 12px 14px 12px 16px;
+    border-bottom: 1px solid var(--border);
+  }
+  .card-head.bare { border-bottom: 0; padding-bottom: 4px; }
+  .label { font-size: 14px; font-weight: 600; letter-spacing: -.005em; }
+  .meta {
+    font-size: 11px; text-transform: uppercase; letter-spacing: .06em;
+    color: var(--muted); background: var(--bg);
+    border: 1px solid var(--border); border-radius: 999px; padding: 2px 8px;
+  }
+  .spacer { flex: 1 1 auto; }
+  .count { font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .edited {
+    font-size: 11px; color: var(--accent); background: var(--accent-soft);
+    border-radius: 999px; padding: 2px 8px; display: none;
+  }
+  .card.is-edited .edited { display: inline-block; }
+
+  button {
+    font: inherit; font-size: 13px; font-weight: 550;
+    color: var(--text); background: var(--bg);
+    border: 1px solid var(--border-strong); border-radius: 7px;
+    padding: 5px 12px; cursor: pointer; white-space: nowrap;
+    transition: background .12s ease, color .12s ease, border-color .12s ease;
+  }
+  button:hover { border-color: var(--accent); color: var(--accent); }
+  button:active { transform: translateY(.5px); }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button.ghost {
+    border-color: transparent; background: transparent;
+    color: var(--faint); padding: 5px 8px; display: none;
+  }
+  .card.is-edited button.ghost { display: inline-block; }
+  button.ghost:hover { color: var(--accent); }
+  button.copied { color: var(--ok); border-color: var(--ok); }
+
+  .note-inline { padding: 10px 16px 0; color: var(--muted); font-size: 13px; white-space: pre-wrap; }
+
+  textarea {
+    display: block; width: 100%; border: 0; background: transparent;
+    color: var(--text); font: inherit; line-height: 1.65;
+    padding: 14px 16px 16px; resize: vertical;
+    min-height: 80px; max-height: 70vh; overflow-y: auto;
+  }
+  textarea:focus { outline: none; }
+  textarea::selection { background: var(--accent-soft); }
+
+  /* ---- doc ---- */
+  .doc { padding: 4px 16px 18px; }
+  .doc-plain { padding: 0 2px; margin-bottom: 26px; }
+  .doc > :first-child { margin-top: 12px; }
+  .doc-plain > :first-child { margin-top: 0; }
+  .doc > :last-child { margin-bottom: 0; }
+  .doc h2 {
+    font-size: 17px; font-weight: 640; letter-spacing: -.01em;
+    margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 1px solid var(--border);
+  }
+  .doc h3 { font-size: 15px; font-weight: 640; margin: 22px 0 8px; }
+  .doc h4 {
+    font-size: 12px; font-weight: 650; text-transform: uppercase;
+    letter-spacing: .07em; color: var(--muted); margin: 20px 0 6px;
+  }
+  .doc p { margin: 0 0 12px; }
+  .doc ul, .doc ol { margin: 0 0 12px; padding-left: 22px; }
+  .doc li { margin-bottom: 5px; }
+  .doc li > ul, .doc li > ol { margin: 5px 0 0; }
+  .doc a { color: var(--accent); text-underline-offset: 2px; }
+  .doc code {
+    font-family: ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, monospace;
+    font-size: .87em; background: var(--sunken);
+    border: 1px solid var(--border); border-radius: 5px; padding: 1px 5px;
+  }
+  /* Scoped to the block, not .doc, so a fence boxes and scrolls wherever
+     Markdown lands, step details included. The button rides the block's
+     corner, outside the part that scrolls; the taller top padding keeps it
+     clear of the first line. */
+  .code-block { position: relative; margin: 0 0 14px; }
+  .code-block pre {
+    margin: 0; padding: 34px 14px 12px; overflow-x: auto;
+    background: var(--sunken); border: 1px solid var(--border); border-radius: 9px;
+  }
+  .code-block pre code {
+    font-family: ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, monospace;
+    background: none; border: 0; padding: 0; font-size: 12.5px; line-height: 1.55;
+  }
+  .code-copy { position: absolute; top: 7px; right: 8px; font-size: 12px; padding: 2px 9px; }
+  .doc blockquote {
+    margin: 0 0 14px; padding: 2px 0 2px 14px;
+    border-left: 2px solid var(--border-strong); color: var(--muted);
+  }
+  .doc blockquote > :last-child { margin-bottom: 0; }
+  .doc hr { border: 0; border-top: 1px solid var(--border); margin: 22px 0; }
+  .table-scroll { overflow-x: auto; margin: 0 0 14px; }
+  .doc table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  .doc th, .doc td {
+    text-align: left; padding: 7px 12px 7px 0;
+    border-bottom: 1px solid var(--border); vertical-align: top;
+  }
+  .doc th {
+    font-size: 11px; text-transform: uppercase; letter-spacing: .06em;
+    color: var(--muted); font-weight: 600;
+  }
+  .doc tbody tr:last-child td { border-bottom: 0; }
+
+  /* ---- steps ---- */
+  .steps { list-style: none; margin: 0; padding: 6px 16px 14px; counter-reset: step; }
+  .steps li {
+    position: relative; counter-increment: step;
+    padding: 10px 0 10px 34px; border-bottom: 1px solid var(--border);
+  }
+  .steps li:last-child { border-bottom: 0; padding-bottom: 4px; }
+  .steps li::before {
+    content: counter(step);
+    position: absolute; left: 0; top: 11px;
+    width: 21px; height: 21px; border-radius: 50%;
+    background: var(--sunken); border: 1px solid var(--border);
+    color: var(--faint); font-size: 11px; font-weight: 600;
+    display: flex; align-items: center; justify-content: center;
+    font-variant-numeric: tabular-nums;
+  }
+  .steps li.s-done::before { content: "\\2713"; background: var(--ok-soft); border-color: var(--ok); color: var(--ok); }
+  .steps li.s-now::before { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+  .steps li.s-blocked::before { content: "!"; background: var(--danger-soft); border-color: var(--danger); color: var(--danger); }
+  .steps li.s-skip { opacity: .55; }
+  .steps .step-title { font-weight: 550; }
+  .steps li.s-done .step-title { color: var(--muted); font-weight: 500; }
+  .steps li.s-skip .step-title { text-decoration: line-through; }
+  .steps .step-detail { color: var(--muted); font-size: 13.5px; margin-top: 3px; }
+  .steps .step-detail p { margin: 0 0 6px; }
+  .steps .step-detail > :last-child { margin-bottom: 0; }
+  .pill {
+    display: inline-block; margin-left: 8px; vertical-align: 1.5px;
+    font-size: 10.5px; text-transform: uppercase; letter-spacing: .06em;
+    font-weight: 600; border-radius: 999px; padding: 1px 7px;
+    background: var(--sunken); color: var(--faint); border: 1px solid var(--border);
+  }
+  .pill.p-done { background: var(--ok-soft); color: var(--ok); border-color: transparent; }
+  .pill.p-now { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
+  .pill.p-blocked { background: var(--danger-soft); color: var(--danger); border-color: transparent; }
+
+  /* ---- facts ---- */
+  .facts { margin: 0; padding: 12px 16px 14px; display: grid; grid-template-columns: auto 1fr; gap: 7px 18px; }
+  .facts dt {
+    font-size: 11px; text-transform: uppercase; letter-spacing: .06em;
+    color: var(--muted); font-weight: 600; padding-top: 2px; white-space: nowrap;
+  }
+  .facts dd { margin: 0; font-size: 14px; }
+  .facts dd code {
+    font-family: ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, monospace;
+    font-size: .87em; background: var(--sunken);
+    border: 1px solid var(--border); border-radius: 5px; padding: 1px 5px;
+  }
+  .facts dd a { color: var(--accent); }
+
+  #loupe-banner {
+    position: fixed; right: 18px; bottom: 18px; z-index: 99;
+    display: flex; align-items: center; gap: 12px;
+    background: var(--panel); color: var(--text);
+    border: 1px solid var(--accent); border-radius: 10px;
+    padding: 11px 13px 11px 15px; box-shadow: var(--shadow);
+    font-size: 13.5px; max-width: min(92vw, 380px);
+    animation: loupe-rise .18s ease-out;
+  }
+  @keyframes loupe-rise { from { opacity: 0; transform: translateY(6px); } }
+  #loupe-banner .msg { line-height: 1.4; }
+  #loupe-banner .msg small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+
+  footer.page { margin-top: 32px; color: var(--faint); font-size: 12px; text-align: center; }
+  kbd {
+    font: inherit; font-size: 11px; color: var(--muted);
+    border: 1px solid var(--border-strong); border-bottom-width: 2px;
+    border-radius: 4px; padding: 1px 5px;
+  }
+  @media (max-width: 600px) {
+    .wrap { padding: 24px 14px 72px; }
+    .card-head { padding: 10px 12px; }
+    textarea, .doc, .steps, .facts { padding-left: 12px; padding-right: 12px; }
+    .facts { grid-template-columns: 1fr; gap: 2px 0; }
+    .facts dd { margin-bottom: 8px; }
+  }
+__EXTRA_CSS__
+</style>
+</head>
+<body>
+<div class="wrap">
+__HEADER__
+__BLOCKS__
+__FOOTER__
+</div>
+<script>
+var LOUPE = { version: "__VERSION__", verUrl: "__VERURL__", pollMs: __POLLMS__ };
+(function () {
+  function fit(ta) {
+    ta.style.height = 'auto';
+    ta.style.height = Math.min(ta.scrollHeight + 2, window.innerHeight * 0.7) + 'px';
+  }
+
+  function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      return navigator.clipboard.writeText(text);
+    }
+    return new Promise(function (resolve, reject) {
+      var tmp = document.createElement('textarea');
+      tmp.value = text;
+      tmp.setAttribute('readonly', '');
+      tmp.style.position = 'fixed';
+      tmp.style.top = '-1000px';
+      document.body.appendChild(tmp);
+      tmp.select();
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+      document.body.removeChild(tmp);
+      ok ? resolve() : reject(new Error('copy failed'));
+    });
+  }
+
+  // An icon button keeps its icon: the message goes in its tooltip, and a
+  // check stands in for the icon while .copied is on.
+  function flash(btn, msg) {
+    var icon = btn.querySelector('svg') !== null;
+    if (btn._t) { clearTimeout(btn._t); } else { btn._label = icon ? btn.title : btn.textContent; }
+    if (icon) { btn.title = msg; } else { btn.textContent = msg; }
+    btn.classList.toggle('copied', !icon || msg === 'Copied');
+    btn._t = setTimeout(function () {
+      if (icon) { btn.title = btn._label; } else { btn.textContent = btn._label; }
+      btn.classList.remove('copied');
+      btn._t = null;
+    }, 1400);
+  }
+
+  document.querySelectorAll('[data-copy]').forEach(function (btn) {
+    var code = btn.getAttribute('data-copy') === 'code' ? btn.parentNode.querySelector('pre') : null;
+    var card = code ? null : btn.closest('.card');
+    var ta = card ? card.querySelector('textarea') : null;
+
+    btn.addEventListener('click', function () {
+      var text = code ? code.textContent : ta ? ta.value : (btn.getAttribute('data-raw') || '');
+      copyText(text).then(
+        function () { flash(btn, 'Copied'); },
+        function () {
+          // Leave the text selected so Ctrl+C has something to copy.
+          if (ta) {
+            ta.select();
+          } else if (code) {
+            var range = document.createRange();
+            range.selectNodeContents(code);
+            var sel = window.getSelection();
+            sel.removeAllRanges();
+            sel.addRange(range);
+          }
+          flash(btn, 'Press Ctrl+C');
+        }
+      );
+    });
+
+    if (!ta) { return; }
+
+    var reset = card.querySelector('[data-reset]');
+    var count = card.querySelector('.count');
+    var original = ta.value;
+
+    function sync() {
+      fit(ta);
+      var n = ta.value.length;
+      if (count) { count.textContent = n.toLocaleString() + (n === 1 ? ' char' : ' chars'); }
+      card.classList.toggle('is-edited', ta.value !== original);
+    }
+
+    if (reset) {
+      reset.addEventListener('click', function () { ta.value = original; sync(); ta.focus(); });
+    }
+    ta.addEventListener('input', sync);
+    ta.addEventListener('keydown', function (e) {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); btn.click(); }
+    });
+    sync();
+  });
+
+  window.addEventListener('resize', function () {
+    document.querySelectorAll('textarea').forEach(fit);
+  });
+
+  /* ---- hot reload -------------------------------------------------------
+     A file:// page cannot fetch(), but it CAN load a <script> sibling, so the
+     version marker is delivered as executable JS rather than read as data.
+     An edited draft is never discarded: the page offers the reload instead of
+     taking it. */
+  var SCROLL_KEY = 'loupe:scroll:' + LOUPE.verUrl;
+
+  try {
+    var saved = sessionStorage.getItem(SCROLL_KEY);
+    if (saved !== null) {
+      sessionStorage.removeItem(SCROLL_KEY);
+      window.scrollTo(0, parseInt(saved, 10) || 0);
+    }
+  } catch (e) { /* private window, or storage blocked: scroll just resets */ }
+
+  function edited() {
+    return document.querySelector('.card.is-edited') !== null;
+  }
+
+  function reload() {
+    try { sessionStorage.setItem(SCROLL_KEY, String(window.scrollY)); } catch (e) {}
+    location.reload();
+  }
+
+  var banner = null;
+  function offer() {
+    if (banner) { return; }
+    banner = document.createElement('div');
+    banner.id = 'loupe-banner';
+    var msg = document.createElement('div');
+    msg.className = 'msg';
+    msg.innerHTML = 'A newer version is ready.<small>Your edits are still here. Reloading replaces them.</small>';
+    var go = document.createElement('button');
+    go.type = 'button';
+    go.textContent = 'Reload';
+    go.addEventListener('click', reload);
+    var no = document.createElement('button');
+    no.type = 'button';
+    no.className = 'ghost';
+    no.style.display = 'inline-block';
+    no.textContent = 'Keep';
+    no.addEventListener('click', function () { banner.remove(); banner = null; });
+    banner.appendChild(msg);
+    banner.appendChild(no);
+    banner.appendChild(go);
+    document.body.appendChild(banner);
+  }
+
+  window.loupeVersion = function (v) {
+    if (!v || v === LOUPE.version) { return; }
+    if (edited()) { offer(); } else { reload(); }
+  };
+
+  function poll() {
+    if (document.visibilityState !== 'visible') { return; }
+    var s = document.createElement('script');
+    s.src = LOUPE.verUrl + '?t=' + Date.now();
+    s.onload = s.onerror = function () { s.remove(); };
+    document.head.appendChild(s);
+  }
+
+  if (LOUPE.pollMs > 0) {
+    setInterval(poll, LOUPE.pollMs);
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'visible') { poll(); }
+    });
+  }
+})();
+</script>
+__EXTRA_JS__
+</body>
+</html>
+"""
+
+
+def esc(value):
+    return html.escape(str(value), quote=True)
+
+
+def card_head(label, meta=None, copy_raw=None, bare=False, extras=""):
+    parts = ['<div class="card-head%s">' % (" bare" if bare else "")]
+    if label:
+        parts.append('<span class="label">%s</span>' % esc(label))
+    if meta:
+        parts.append('<span class="meta">%s</span>' % esc(meta))
+    parts.append(extras)
+    parts.append('<span class="spacer"></span>')
+    if copy_raw is not None:
+        parts.append('<button data-copy data-raw="%s" type="button">Copy</button>' % esc(copy_raw))
+    parts.append("</div>")
+    return "".join(parts)
+
+
+def render_draft(block, idx, ident=None, back=None):
+    """A draft card. ident is its anchor, for a Waiting on you step that
+    names it; back is that card's id, which a gate's banner links to."""
+    label = block.get("label") or "Draft %d" % idx
+    gate = block.get("gate")
+    extras = ('<span class="edited">edited</span><span class="spacer"></span>'
+              '<span class="count"></span>'
+              '<button class="ghost" data-reset type="button">Reset</button>')
+    copy = ('<button data-copy data-gated title="%s" type="button">Copy</button>'
+            % esc("Do first: %s" % gate)) if gate else '<button data-copy type="button">Copy</button>'
+    # A gated head keeps Copy on its line, so its meta and label may be cut
+    # short; their titles still hold all of it.
+    full = (lambda text: ' title="%s"' % esc(text)) if gate else (lambda text: "")
+    meta = ""
+    if block.get("meta"):
+        meta = '<span class="meta"%s>%s</span>' % (full(block["meta"]), esc(block["meta"]))
+    head = ('<div class="card-head">'
+            '<span class="label"%s>%s</span>%s%s%s</div>') % (full(label), esc(label), meta, extras, copy)
+    anchor = ' id="%s"' % ident if ident else ""
+    if gate:
+        # What must happen before this is sent, said above the card rather
+        # than in a tooltip, so it is read before the box is.
+        link = ('<a class="gate-back" href="#%s">Waiting on you</a>' % back) if back else ""
+        parts = ['<section class="card is-gated"%s data-gate="%s">' % (anchor, esc(gate)),
+                 '<div class="gate" role="note"><span class="gate-word">Do first</span>'
+                 '<span class="gate-text">%s</span>%s</div>' % (markdown.inline(str(gate)), link),
+                 head]
+    else:
+        parts = ['<section class="card"%s>' % anchor, head]
+    if block.get("note"):
+        parts.append('<p class="note-inline">%s</p>' % esc(block["note"]))
+    parts.append('<textarea spellcheck="true" aria-label="%s">%s</textarea>'
+                 % (esc(label), html.escape(block.get("body", ""), quote=False)))
+    parts.append("</section>")
+    return "\n".join(parts)
+
+
+def render_note(block):
+    return '<p class="note">%s</p>' % esc(block.get("body", ""))
+
+
+def render_doc(block):
+    body = block.get("body", "")
+    inner = markdown.render(body)
+    if not block.get("label"):
+        return '<section class="doc doc-plain">%s</section>' % inner
+    head = card_head(block["label"], block.get("meta"),
+                     copy_raw=body if block.get("copyable") else None)
+    return '<section class="card">%s<div class="doc">%s</div></section>' % (head, inner)
+
+
+def render_steps(block):
+    items = block.get("items") or []
+    rows = []
+    for item in items:
+        if isinstance(item, str):
+            item = {"title": item}
+        status = (item.get("status") or "").lower()
+        cls = " s-%s" % status if status in STATUS_LABELS else ""
+        pill = ('<span class="pill p-%s">%s</span>' % (status, STATUS_LABELS[status])
+                if status in STATUS_LABELS and status != "next" else "")
+        detail = ('<div class="step-detail">%s</div>' % markdown.render(item["detail"])
+                  if item.get("detail") else "")
+        rows.append('<li class="%s"><span class="step-title">%s</span>%s%s</li>'
+                    % (cls.strip(), esc(item.get("title", "")), pill, detail))
+    body = '<ol class="steps">%s</ol>' % "".join(rows)
+    if not block.get("label"):
+        return '<section class="card">%s</section>' % body
+    return '<section class="card">%s%s</section>' % (
+        card_head(block["label"], block.get("meta")), body)
+
+
+def render_facts(block, states=False):
+    """A facts card. With `states`, a Status fact that opens with READY,
+    BLOCKED or WAITING is lifted out of the list into a coloured banner across
+    the top of the card, so where the work stands reads at a glance."""
+    items = block.get("items") or []
+    rows, banner = [], ""
+    for item in items:
+        if isinstance(item, dict):
+            key, value = item.get("key", ""), item.get("value", "")
+        else:
+            key, value = (list(item) + ["", ""])[:2]
+        state = STATE_VALUE.match(str(value)) if states and str(key).strip().lower() == "status" else None
+        if state and not banner:
+            word = state.group(1).upper()
+            banner = ('<div class="state st-%s" data-key="%s" data-value="%s">'
+                      '<span class="state-word">%s</span><span class="state-text">%s</span></div>'
+                      % (word.lower(), esc(key), esc(value), word, markdown.inline(state.group(2))))
+            continue
+        rows.append("<dt>%s</dt><dd>%s</dd>" % (esc(key), markdown.inline(str(value))))
+    body = banner + ('<dl class="facts">%s</dl>' % "".join(rows) if rows or not banner else "")
+    if not block.get("label"):
+        return '<section class="card">%s</section>' % body
+    return '<section class="card">%s%s</section>' % (
+        card_head(block["label"], block.get("meta"), bare=True), body)
+
+
+# ---- stats, before and after, images and video ------------------------------
+# The same components a Markdown page gets from ```stats, ```compare and
+# ![alt](path), as blocks. A label puts them in a card; without one they sit
+# on the page as they are.
+
+def _rows(items, keys):
+    out = []
+    for item in items or []:
+        if isinstance(item, dict):
+            row = [item.get(k, "") for k in keys]
+        elif isinstance(item, (list, tuple)):
+            row = list(item)
+        else:
+            row = [item]
+        out.append([str(v or "") for v in (row + [""] * len(keys))[:len(keys)]])
+    return out
+
+
+def _framed(block, inner):
+    if not block.get("label"):
+        return inner
+    return '<section class="card">%s<div class="card-pad">%s</div></section>' % (
+        card_head(block["label"], block.get("meta")), inner)
+
+
+def render_stats(block):
+    return _framed(block, markdown.stats_html(_rows(block.get("items"), ("value", "label", "note"))))
+
+
+def render_compare(block):
+    return _framed(block, markdown.compare_html(_rows(block.get("items"), ("src", "caption"))))
+
+
+def render_media(block):
+    caption = str(block.get("caption") or "")
+    figure = '<figure class="media-fig">%s%s</figure>' % (
+        markdown.media_tag(str(block.get("src") or ""), str(block.get("alt") or markdown.plain(caption))),
+        "<figcaption>%s</figcaption>" % markdown.inline(caption) if caption else "")
+    return _framed(block, figure)
+
+
+MEDIA_TAGS = ('<div class="stats">', '<div class="compare">', '<figure class="media-fig">',
+              '<img class="media"', '<video class="media"', '<span class="media-missing">')
+
+MEDIA_CSS = """
+  /* ---- stats, before and after, images and video ---- */
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 0 0 18px; }
+  .stat {
+    min-width: 0; padding: 12px 14px;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow);
+  }
+  .card .stat, .doc .stat { background: var(--sunken); box-shadow: none; }
+  .doc .stats, .card-pad .stats { margin-bottom: 14px; }
+  .stat-value {
+    font-size: 22px; font-weight: 650; letter-spacing: -.015em; line-height: 1.25;
+    font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+  }
+  .stat-label { margin-top: 3px; font-size: 13px; color: var(--muted); }
+  .stat-note { margin-top: 3px; font-size: 12px; color: var(--faint); }
+  .compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 0 0 18px; }
+  .doc .compare, .card-pad .compare { margin-bottom: 14px; }
+  .compare-pane, .media-fig { margin: 0; min-width: 0; }
+  .media-fig { margin-bottom: 18px; }
+  .card-pad .media-fig { margin-bottom: 14px; }
+  .compare-pane figcaption, .media-fig figcaption { margin-top: 6px; font-size: 13px; color: var(--muted); }
+  img.media, video.media {
+    display: block; max-width: 100%; height: auto;
+    background: var(--sunken); border: 1px solid var(--border); border-radius: 9px;
+  }
+  .doc img.media, .doc video.media { margin: 4px 0; }
+  .media-missing {
+    display: inline-block; padding: 6px 10px; font-size: 13px; color: var(--muted);
+    border: 1px dashed var(--border-strong); border-radius: 8px;
+  }
+  .card-pad { padding: 14px 16px 2px; }
+  @media (max-width: 600px) {
+    .compare { grid-template-columns: minmax(0, 1fr); }
+    .card-pad { padding-left: 12px; padding-right: 12px; }
+  }
+"""
+
+
+def image_size(path):
+    """(width, height) of a PNG, GIF or JPEG from its header, else None, so
+    the page keeps its layout while an image loads and a hot reload lands
+    back where the reader was."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(26)
+            if head[:8] == b"\x89PNG\r\n\x1a\n" and head[12:16] == b"IHDR":
+                return int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
+            if head[:6] in (b"GIF87a", b"GIF89a"):
+                return int.from_bytes(head[6:8], "little"), int.from_bytes(head[8:10], "little")
+            if head[:2] != b"\xff\xd8":
+                return None
+            fh.seek(2)
+            while True:
+                mark = fh.read(2)
+                if len(mark) < 2 or mark[0] != 0xFF:
+                    return None
+                length = int.from_bytes(fh.read(2), "big")
+                # SOF0 to SOF15, less the DHT, JPG and DAC markers.
+                if 0xC0 <= mark[1] <= 0xCF and mark[1] not in (0xC4, 0xC8, 0xCC):
+                    frame = fh.read(5)
+                    return int.from_bytes(frame[3:5], "big"), int.from_bytes(frame[1:3], "big")
+                fh.seek(length - 2, 1)
+    except (OSError, ValueError):
+        return None
+
+
+class Assets:
+    """The media resolver for one page: a local image or video is copied into
+    the page's assets folder, so the page shows it from anywhere; any other
+    local file is never copied. A relative path is read from `base`, the
+    folder of the Markdown or JSON file. A copy is redone only when the file
+    changed, and its URL carries the file's mtime, so a changed image also
+    changes the page's version and the open tab reloads."""
+
+    def __init__(self, base, folder, prefix):
+        self.base, self.folder, self.prefix = base, folder, prefix
+        self.used = set()
+
+    def __call__(self, href):
+        clean = urllib.parse.unquote(re.sub(r"[?#].*$", "", href))
+        kind = markdown.media_kind(clean)
+        if not kind:
+            return {"note": "Not an image or video, so not copied"}
+        path = os.path.join(self.base, os.path.expanduser(clean))
+        try:
+            st = os.stat(path)
+        except OSError:
+            return None
+        if not os.path.isfile(path):
+            return None
+        path = os.path.abspath(path)
+        name = "%s-%s" % (hashlib.sha1(path.encode("utf-8")).hexdigest()[:8],
+                          re.sub(r"[^\w.-]+", "_", os.path.basename(path)))
+        copy = os.path.join(self.folder, name)
+        try:
+            have = os.stat(copy)
+            fresh = have.st_size == st.st_size and int(have.st_mtime) == int(st.st_mtime)
+        except OSError:
+            fresh = False
+        if not fresh:
+            os.makedirs(self.folder, exist_ok=True)
+            shutil.copy2(path, copy)
+        self.used.add(name)
+        asset = {"src": "%s%s?v=%d" % (self.prefix, urllib.parse.quote(name), int(st.st_mtime))}
+        size = image_size(path) if kind == "image" else None
+        if size:
+            asset["width"], asset["height"] = size
+        return asset
+
+    def prune(self):
+        """Drop the copies this render no longer points at."""
+        try:
+            names = os.listdir(self.folder)
+        except OSError:
+            return
+        for name in names:
+            if name not in self.used:
+                with contextlib.suppress(OSError):
+                    os.remove(os.path.join(self.folder, name))
+        if not self.used:
+            with contextlib.suppress(OSError):
+                os.rmdir(self.folder)
+
+
+# ---- graph ----------------------------------------------------------------
+# A pannable node/edge diagram. The payload carries names and relationships
+# only; every coordinate on the page is computed here, because the caller
+# knows what connects to what and does not know where it should sit.
+
+GRAPH_HEAD_H = 30.0
+GRAPH_ROW_H = 18.0
+GRAPH_ROW_PAD = 9.0
+GRAPH_GAP_X = 86.0
+GRAPH_GAP_Y = 24.0
+GRAPH_PAD = 26.0
+GRAPH_MIN_W = 142.0
+GRAPH_MAX_W = 320.0
+GRAPH_GROUPS = 6
+
+
+def _graph_size(node):
+    title = str(node.get("title") or node.get("id") or "")
+    rows = [str(r) for r in (node.get("rows") or [])]
+    widths = [len(title) * 7.7 + 26.0]
+    widths += [len(r) * 7.05 + 26.0 for r in rows]
+    width = max(min(max(widths), GRAPH_MAX_W), GRAPH_MIN_W)
+    height = GRAPH_HEAD_H + (len(rows) * GRAPH_ROW_H + GRAPH_ROW_PAD if rows else 0.0)
+    return round(width, 2), round(height, 2)
+
+
+def _graph_layout(nodes, edges):
+    """Deterministic layered layout, left to right.
+
+    Longest-path layering with an iteration cap so a cycle terminates instead
+    of spinning, then barycentre ordering within each layer with the payload
+    order as the tiebreak. The same payload must always produce the same
+    picture: the page hot-reloads on every rewrite, and a diagram that
+    reshuffles itself when a typo is fixed is worse than no diagram.
+    """
+    index = {n["id"]: i for i, n in enumerate(nodes)}
+    links = [e for e in edges
+             if e.get("from") in index and e.get("to") in index
+             and e.get("from") != e.get("to")]
+
+    layer = {n["id"]: 0 for n in nodes}
+    for _ in range(len(nodes) + 1):
+        moved = False
+        for e in links:
+            if layer[e["to"]] < layer[e["from"]] + 1:
+                layer[e["to"]] = layer[e["from"]] + 1
+                moved = True
+        if not moved:
+            break
+
+    columns = {}
+    for n in nodes:
+        columns.setdefault(layer[n["id"]], []).append(n["id"])
+    depth = sorted(columns)
+
+    parents = {n["id"]: [] for n in nodes}
+    for e in links:
+        parents[e["to"]].append(e["from"])
+
+    order = {}
+    for col in depth:
+        order[col] = list(columns[col])
+    for _ in range(2):
+        for col in depth[1:]:
+            prev = {nid: i for i, nid in enumerate(order[col - 1])} if (col - 1) in order else {}
+
+            def weight(nid, prev=prev):
+                seats = [prev[p] for p in parents[nid] if p in prev]
+                return (sum(seats) / len(seats)) if seats else index[nid]
+
+            order[col] = sorted(order[col], key=lambda nid: (weight(nid), index[nid]))
+
+    size = {n["id"]: _graph_size(n) for n in nodes}
+    place, x = {}, GRAPH_PAD
+    for col in depth:
+        ids = order[col]
+        col_w = max(size[i][0] for i in ids)
+        total = sum(size[i][1] for i in ids) + GRAPH_GAP_Y * (len(ids) - 1)
+        y = -total / 2.0
+        for nid in ids:
+            w, h = size[nid]
+            place[nid] = {"x": x + (col_w - w) / 2.0, "y": y, "w": w, "h": h}
+            y += h + GRAPH_GAP_Y
+        x += col_w + GRAPH_GAP_X
+
+    low = min(p["y"] for p in place.values())
+    for p in place.values():
+        p["y"] = round(p["y"] - low + GRAPH_PAD, 2)
+        p["x"] = round(p["x"], 2)
+
+    width = round(max(p["x"] + p["w"] for p in place.values()) + GRAPH_PAD, 2)
+    height = round(max(p["y"] + p["h"] for p in place.values()) + GRAPH_PAD, 2)
+    return place, links, width, height
+
+
+def _graph_edge(a, b):
+    """Anchor on facing sides, so a back edge does not loop through its node."""
+    if b["x"] + b["w"] / 2.0 >= a["x"] + a["w"] / 2.0:
+        x1, x2 = a["x"] + a["w"], b["x"]
+        bow = max(34.0, (x2 - x1) / 2.0)
+        c1, c2 = x1 + bow, x2 - bow
+    else:
+        x1, x2 = a["x"], b["x"] + b["w"]
+        bow = max(34.0, (x1 - x2) / 2.0)
+        c1, c2 = x1 - bow, x2 + bow
+    y1 = a["y"] + a["h"] / 2.0
+    y2 = b["y"] + b["h"] / 2.0
+    path = "M%.1f,%.1f C%.1f,%.1f %.1f,%.1f %.1f,%.1f" % (x1, y1, c1, y1, c2, y2, x2, y2)
+    mid = ((x1 + 3 * c1 + 3 * c2 + x2) / 8.0, (y1 + 3 * y1 + 3 * y2 + y2) / 8.0)
+    return path, mid
+
+
+def render_graph(block):
+    nodes = [n for n in (block.get("nodes") or []) if n.get("id")]
+    if not nodes:
+        return '<p class="note">Graph block has no nodes.</p>'
+    edges = block.get("edges") or []
+    place, links, width, height = _graph_layout(nodes, edges)
+
+    groups, svg = {}, []
+    svg.append('<defs><marker id="gtip" viewBox="0 0 8 8" refX="7" refY="4" '
+               'markerWidth="7" markerHeight="7" orient="auto-start-reverse">'
+               '<path d="M0,0 L8,4 L0,8 z" class="gtip"/></marker></defs>')
+
+    for e in links:
+        path, mid = _graph_edge(place[e["from"]], place[e["to"]])
+        svg.append('<path class="gedge" d="%s" marker-end="url(#gtip)"/>' % path)
+        tag = e.get("card") or e.get("label")
+        if tag:
+            svg.append('<text class="gcard" x="%.1f" y="%.1f" text-anchor="middle">%s</text>'
+                       % (mid[0], mid[1] - 6, esc(tag)))
+
+    for node in nodes:
+        p = place[node["id"]]
+        group = node.get("group")
+        if group and group not in groups:
+            groups[group] = len(groups) % GRAPH_GROUPS
+        tint = " g-%d" % groups[group] if group else ""
+        svg.append('<g class="gnode">')
+        svg.append('<rect class="gbody" x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="9"/>'
+                   % (p["x"], p["y"], p["w"], p["h"]))
+        # Top corners rounded, bottom square, so the header meets the row list flush.
+        svg.append('<path class="ghead%s" d="M%.1f,%.1f a9,9 0 0 1 9,-9 h%.1f '
+                   'a9,9 0 0 1 9,9 v%.1f h%.1f z"/>'
+                   % (tint, p["x"], p["y"] + 9, p["w"] - 18, GRAPH_HEAD_H - 9, -p["w"]))
+        svg.append('<rect class="gline" x="%.1f" y="%.1f" width="%.1f" height="1"/>'
+                   % (p["x"], p["y"] + GRAPH_HEAD_H, p["w"]))
+        svg.append('<text class="gtitle" x="%.1f" y="%.1f">%s</text>'
+                   % (p["x"] + 12, p["y"] + 20, esc(node.get("title") or node["id"])))
+        for i, row in enumerate(node.get("rows") or []):
+            svg.append('<text class="grow" x="%.1f" y="%.1f">%s</text>'
+                       % (p["x"] + 12,
+                          p["y"] + GRAPH_HEAD_H + 14 + i * GRAPH_ROW_H,
+                          esc(str(row))))
+        svg.append('<rect class="gframe" x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="9"/>'
+                   % (p["x"], p["y"], p["w"], p["h"]))
+        svg.append("</g>")
+
+    label = block.get("label") or "Diagram"
+    legend = ""
+    if groups:
+        chips = "".join('<span class="gchip g-%d">%s</span>' % (i, esc(g))
+                        for g, i in sorted(groups.items(), key=lambda kv: kv[1]))
+        legend = '<div class="graph-legend">%s</div>' % chips
+
+    body = (
+        '<div class="graph-wrap" data-graph data-label="%s">'
+        '<div class="graph-view">'
+        '<svg data-gw="%.1f" data-gh="%.1f" viewBox="0 0 %.1f %.1f" '
+        'preserveAspectRatio="xMidYMid meet" role="img" aria-label="%s">%s</svg>'
+        "</div>"
+        '<div class="graph-tools">'
+        '<button type="button" data-gfit class="ghost-tool">Fit</button>'
+        '<button type="button" data-gopen class="ghost-tool">Expand</button>'
+        "</div>"
+        '<div class="graph-hint">Drag to pan, scroll to zoom, click to expand</div>'
+        "%s</div>"
+    ) % (esc(label), width, height, width, height, esc(label), "".join(svg), legend)
+
+    return '<section class="card graph-card">%s%s</section>' % (
+        card_head(block.get("label"), block.get("meta")), body)
+
+
+GRAPH_CSS = """
+  .graph-card { overflow: hidden; }
+  .graph-wrap { position: relative; background: var(--sunken); }
+  .graph-view { height: 380px; overflow: hidden; cursor: grab; touch-action: none; }
+  .graph-view.is-panning { cursor: grabbing; }
+  .graph-view > svg { display: block; width: 100%; height: 100%; user-select: none; }
+  .gbody { fill: var(--panel); }
+  .gframe { fill: none; stroke: var(--border-strong); stroke-width: 1; }
+  .gline { fill: var(--border); }
+  .ghead { fill: var(--accent-soft); }
+  .gtitle {
+    fill: var(--text); font: 650 13px ui-sans-serif, -apple-system, "Segoe UI", Inter, Arial, sans-serif;
+  }
+  .grow {
+    fill: var(--muted);
+    font: 12px ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, monospace;
+  }
+  .gedge { fill: none; stroke: var(--border-strong); stroke-width: 1.4; }
+  .gtip { fill: var(--border-strong); }
+  .gcard {
+    fill: var(--faint);
+    font: 11px ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, monospace;
+  }
+  .g-0 { fill: var(--accent-soft); }
+  .g-1 { fill: var(--ok-soft); }
+  .g-2 { fill: var(--danger-soft); }
+  .g-3 { fill: var(--sunken); }
+  .g-4 { fill: var(--bg); }
+  .g-5 { fill: var(--panel); }
+  .graph-tools {
+    position: absolute; right: 10px; top: 10px; display: flex; gap: 6px;
+    opacity: 0; transition: opacity .14s ease;
+  }
+  .graph-wrap:hover .graph-tools, .graph-tools:focus-within { opacity: 1; }
+  .graph-tools button { font-size: 12px; padding: 4px 10px; background: var(--panel); }
+  .graph-hint {
+    position: absolute; left: 14px; bottom: 10px; pointer-events: none;
+    font-size: 11.5px; color: var(--faint);
+  }
+  .graph-legend {
+    display: flex; flex-wrap: wrap; gap: 6px;
+    padding: 9px 14px; border-top: 1px solid var(--border); background: var(--panel);
+  }
+  .gchip {
+    font-size: 11.5px; color: var(--muted); border: 1px solid var(--border);
+    border-radius: 20px; padding: 2px 10px;
+  }
+  .gchip.g-0 { background: var(--accent-soft); }
+  .gchip.g-1 { background: var(--ok-soft); }
+  .gchip.g-2 { background: var(--danger-soft); }
+  .gchip.g-3 { background: var(--sunken); }
+  .gchip.g-4 { background: var(--bg); }
+  .gchip.g-5 { background: var(--panel); }
+  #graph-overlay {
+    position: fixed; inset: 0; z-index: 200; background: var(--bg);
+    display: flex; flex-direction: column; animation: loupe-rise .16s ease-out;
+  }
+  #graph-overlay .obar {
+    display: flex; align-items: center; gap: 12px;
+    padding: 11px 16px; border-bottom: 1px solid var(--border); background: var(--panel);
+  }
+  #graph-overlay .obar .label {
+    font-size: 12px; font-weight: 600; letter-spacing: .06em;
+    text-transform: uppercase; color: var(--muted);
+  }
+  #graph-overlay .obar .spacer { flex: 1; }
+  #graph-overlay .graph-view { flex: 1; height: auto; }
+  @media (max-width: 600px) {
+    .graph-view { height: 300px; }
+    .graph-hint { display: none; }
+  }
+"""
+
+GRAPH_JS = """
+(function () {
+  function ready(fn) {
+    if (document.readyState !== 'loading') { fn(); }
+    else { document.addEventListener('DOMContentLoaded', fn); }
+  }
+
+  // Pan and zoom by rewriting the viewBox. preserveAspectRatio does the
+  // initial fit for free, so "fit" is just a reset to the content box.
+  function wire(view, onExpand) {
+    var svg = view.querySelector('svg');
+    if (!svg) { return; }
+    var W = parseFloat(svg.getAttribute('data-gw'));
+    var H = parseFloat(svg.getAttribute('data-gh'));
+    var vb = { x: 0, y: 0, w: W, h: H };
+
+    function apply() {
+      svg.setAttribute('viewBox', vb.x + ' ' + vb.y + ' ' + vb.w + ' ' + vb.h);
+    }
+    function fit() { vb = { x: 0, y: 0, w: W, h: H }; apply(); }
+
+    // With xMidYMid meet the drawing is letterboxed inside the element, so
+    // client pixels map to user units through the fitted scale plus that offset.
+    function frame() {
+      var r = view.getBoundingClientRect();
+      var s = Math.min(r.width / vb.w, r.height / vb.h);
+      return { r: r, s: s, ox: (r.width - vb.w * s) / 2, oy: (r.height - vb.h * s) / 2 };
+    }
+
+    view.addEventListener('wheel', function (e) {
+      e.preventDefault();
+      var f = frame();
+      var ux = vb.x + (e.clientX - f.r.left - f.ox) / f.s;
+      var uy = vb.y + (e.clientY - f.r.top - f.oy) / f.s;
+      var k = e.deltaY > 0 ? 1.12 : 1 / 1.12;
+      var w = Math.min(Math.max(vb.w * k, W / 14), W * 6);
+      k = w / vb.w;
+      vb.x = ux - (ux - vb.x) * k;
+      vb.y = uy - (uy - vb.y) * k;
+      vb.w = w; vb.h = vb.h * k;
+      apply();
+    }, { passive: false });
+
+    var drag = null;
+    view.addEventListener('pointerdown', function (e) {
+      if (e.button !== 0) { return; }
+      drag = { x: e.clientX, y: e.clientY, moved: 0, s: frame().s };
+      view.setPointerCapture(e.pointerId);
+    });
+    view.addEventListener('pointermove', function (e) {
+      if (!drag) { return; }
+      var dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+      drag.moved += Math.abs(dx) + Math.abs(dy);
+      if (drag.moved > 3) { view.classList.add('is-panning'); }
+      vb.x -= dx / drag.s; vb.y -= dy / drag.s;
+      drag.x = e.clientX; drag.y = e.clientY;
+      apply();
+    });
+    view.addEventListener('pointerup', function (e) {
+      if (!drag) { return; }
+      var tap = drag.moved <= 3;
+      drag = null;
+      view.classList.remove('is-panning');
+      try { view.releasePointerCapture(e.pointerId); } catch (err) {}
+      if (tap && onExpand) { onExpand(); }
+    });
+    view.addEventListener('pointercancel', function () {
+      drag = null; view.classList.remove('is-panning');
+    });
+
+    return { fit: fit, svg: svg };
+  }
+
+  // The overlay gets a clone with its own state, so closing it leaves the
+  // preview exactly where it was left.
+  function expand(wrap) {
+    if (document.getElementById('graph-overlay')) { return; }
+    var ov = document.createElement('div');
+    ov.id = 'graph-overlay';
+    var bar = document.createElement('div');
+    bar.className = 'obar';
+    bar.innerHTML = '<span class="label"></span><span class="spacer"></span>'
+      + '<button type="button" data-ofit>Fit</button>'
+      + '<button type="button" data-oclose>Close</button>';
+    bar.querySelector('.label').textContent = wrap.getAttribute('data-label') || 'Diagram';
+    var host = document.createElement('div');
+    host.className = 'graph-view';
+    host.appendChild(wrap.querySelector('svg').cloneNode(true));
+    ov.appendChild(bar); ov.appendChild(host);
+    document.body.appendChild(ov);
+    document.body.style.overflow = 'hidden';
+
+    var api = wire(host, null);
+    api.fit();
+
+    function close() {
+      ov.remove();
+      document.body.style.overflow = '';
+      document.removeEventListener('keydown', onKey);
+    }
+    function onKey(e) { if (e.key === 'Escape') { close(); } }
+    document.addEventListener('keydown', onKey);
+    bar.querySelector('[data-oclose]').addEventListener('click', close);
+    bar.querySelector('[data-ofit]').addEventListener('click', api.fit);
+  }
+
+  ready(function () {
+    var wraps = document.querySelectorAll('[data-graph]');
+    for (var i = 0; i < wraps.length; i++) {
+      (function (wrap) {
+        var view = wrap.querySelector('.graph-view');
+        var api = wire(view, function () { expand(wrap); });
+        if (!api) { return; }
+        wrap.querySelector('[data-gfit]').addEventListener('click', function (e) {
+          e.stopPropagation(); api.fit();
+        });
+        wrap.querySelector('[data-gopen]').addEventListener('click', function (e) {
+          e.stopPropagation(); expand(wrap);
+        });
+      }(wraps[i]));
+    }
+  });
+})();
+"""
+
+# ---- what to do next ------------------------------------------------------
+# A page's state banner, its Waiting on you card and a gated draft's "Do first"
+# banner. Like the graph, the CSS reaches only the pages that use one of them.
+
+ACTION_CSS = """
+  :root {
+    --warn: #8f5a00;
+    --warn-soft: #fcf1d8;
+    --info: #22609f;
+    --info-soft: #e6eff9;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --warn: #e2b155;
+      --warn-soft: #2d2513;
+      --info: #7eaee6;
+      --info-soft: #182434;
+    }
+  }
+  /* ---- state banner: the Status fact, lifted to the top of its card ---- */
+  .state {
+    display: flex; align-items: baseline; gap: 12px;
+    padding: 11px 16px; border-bottom: 1px solid var(--border);
+    font-size: 14px; line-height: 1.5;
+  }
+  .state:last-child { border-bottom: 0; }
+  .state-word {
+    flex: none; font-size: 11.5px; font-weight: 700; letter-spacing: .08em;
+    border-radius: 6px; padding: 2px 9px; color: var(--panel);
+  }
+  .state code {
+    font-family: ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, monospace;
+    font-size: .87em; background: var(--panel); border-radius: 5px; padding: 1px 5px;
+  }
+  .state a { color: inherit; }
+  .st-blocked { background: var(--danger-soft); }
+  .st-blocked .state-word { background: var(--danger); }
+  .st-waiting { background: var(--sunken); color: var(--muted); }
+  .st-waiting .state-word { background: var(--faint); }
+  .st-ready { background: var(--ok-soft); }
+  .st-ready .state-word { background: var(--ok); }
+
+  /* ---- next steps: the send order, the first open step marked now ---- */
+  .next-steps { border-color: var(--border-strong); }
+  .ns-list { list-style: none; margin: 0; padding: 4px 0 6px; }
+  .ns {
+    position: relative; display: grid; grid-template-columns: 22px auto minmax(0, 1fr);
+    column-gap: 10px; align-items: baseline;
+    padding: 9px 16px 9px 13px; border-left: 3px solid transparent;
+  }
+  .ns + .ns { border-top: 1px solid var(--border); }
+  .ns-num {
+    font-size: 12px; font-weight: 650; color: var(--faint); text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+  .ns-pill {
+    font-size: 10.5px; font-weight: 650; text-transform: uppercase; letter-spacing: .06em;
+    border-radius: 999px; padding: 1px 8px; white-space: nowrap;
+    background: var(--sunken); color: var(--faint); border: 1px solid var(--border);
+  }
+  .ns-you .ns-pill { background: var(--warn-soft); color: var(--warn); border-color: var(--warn); }
+  .ns-wait .ns-pill { background: var(--sunken); color: var(--muted); }
+  .ns-send .ns-pill { background: var(--info-soft); color: var(--info); border-color: var(--info); }
+  .ns-done .ns-pill { background: var(--ok-soft); color: var(--ok); border-color: transparent; }
+  .ns-body { min-width: 0; }
+  .ns-title { font-weight: 550; }
+  .ns-done .ns-title { color: var(--muted); font-weight: 450; text-decoration: line-through; }
+  .ns-done .ns-num { color: var(--ok); }
+  .ns .step-detail { color: var(--muted); font-size: 13.5px; margin-top: 3px; }
+  .ns .step-detail p { margin: 0 0 6px; }
+  .ns .step-detail > :last-child { margin-bottom: 0; }
+  .ns code, .ns-extra code {
+    font-family: ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, monospace;
+    font-size: .87em; background: var(--sunken);
+    border: 1px solid var(--border); border-radius: 5px; padding: 1px 5px;
+  }
+  .ns a { color: var(--accent); }
+  .ns.is-now { background: var(--accent-soft); border-left-color: var(--accent); }
+  .ns.is-now .ns-num { color: var(--accent); }
+  .ns-now {
+    margin-left: 8px; font-size: 10.5px; font-weight: 700; text-transform: uppercase;
+    letter-spacing: .08em; color: var(--accent); white-space: nowrap;
+  }
+  .ns-now::before { content: "\\2190  "; }
+  .ns-extra { padding: 4px 16px 12px; border-top: 1px solid var(--border); font-size: 14px; }
+  .ns-extra p { margin: 8px 0 0; }
+
+  /* ---- gated draft: what has to happen before it is sent ---- */
+  .card.is-gated { border-color: var(--warn); }
+  .gate {
+    display: flex; align-items: baseline; gap: 10px;
+    padding: 9px 16px; background: var(--warn-soft); color: var(--text);
+    border-bottom: 1px solid var(--warn); font-size: 13.5px; line-height: 1.45;
+  }
+  .gate-word {
+    flex: none; font-size: 11px; font-weight: 700; text-transform: uppercase;
+    letter-spacing: .07em; color: var(--warn);
+  }
+  .gate code {
+    font-family: ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, monospace;
+    font-size: .87em; background: var(--panel); border-radius: 5px; padding: 1px 5px;
+  }
+  .gate-back {
+    flex: none; margin-left: auto; font-size: 12px; font-weight: 600;
+    color: var(--warn); white-space: nowrap;
+  }
+  .gate-back::before { content: "\\2191  "; }
+  .ns a.ns-draft { color: var(--info); font-weight: 600; }
+  button[data-gated]::after {
+    content: "gated"; margin-left: 7px; vertical-align: 1px;
+    font-size: 9.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em;
+    color: var(--warn); background: var(--warn-soft); border-radius: 999px; padding: 1px 6px;
+  }
+  /* the badge widens Copy, so the head stops wrapping and the meta gives way */
+  .card.is-gated .card-head { flex-wrap: nowrap; }
+  .card.is-gated button { flex: none; }
+  .card.is-gated .card-head .label, .card.is-gated .card-head .meta {
+    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  /* the label is what a [send] step names, so it never cuts; the meta does */
+  .card.is-gated .card-head .label { flex-shrink: 0; }
+  .card.is-gated .card-head .meta { flex-shrink: 1000; }
+  @media (max-width: 600px) {
+    /* too narrow to share: the label takes its own line, whole, and the
+       meta goes (its title still holds it) */
+    .card.is-gated .card-head { flex-wrap: wrap; }
+    .card.is-gated .card-head .label { flex-basis: 100%; white-space: normal; }
+    .card.is-gated .card-head .meta { display: none; }
+    .state, .gate, .ns-extra { padding-left: 12px; padding-right: 12px; }
+    .ns { padding-right: 12px; padding-left: 9px; grid-template-columns: 18px minmax(0, 1fr); }
+    .ns-body { grid-column: 2; }
+  }
+"""
+
+ACTION_JS = """
+(function () {
+  /* A jump between Waiting on you and a draft scrolls there, as the timeline
+     does, and leaves the location hash alone: #loupe is the marker the tab
+     group extension keys on. */
+  document.addEventListener('click', function (e) {
+    if (e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) { return; }
+    var a = e.target.closest && e.target.closest('a.ns-draft, a.gate-back');
+    var el = a && document.getElementById(a.getAttribute('href').slice(1));
+    if (!el) { return; }
+    e.preventDefault();
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+})();
+"""
+
+# ---- prose fences and sent messages ----------------------------------------
+# A ```text (or bare) fence holds prose, and a ```sent fence a message already
+# sent: both read as a draft's box does, wrapped in its font, not as code.
+
+FENCE_TAGS = ('<div class="code-block is-prose">', '<section class="card is-sent">')
+
+FENCE_CSS = """
+  .code-block.is-prose pre { white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: visible; }
+  .code-block.is-prose pre code, .sent-body {
+    font-family: ui-sans-serif, -apple-system, "Segoe UI", Inter, Roboto, "Helvetica Neue", Arial, sans-serif;
+    font-size: 15px; line-height: 1.65;
+  }
+  /* ---- sent: a record of a message, read-only, neutral beside the drafts ---- */
+  .card.is-sent { border-color: var(--border-strong); box-shadow: none; }
+  .card.is-sent .card-head { background: var(--sunken); }
+  .sent-badge {
+    font-size: 10.5px; font-weight: 650; text-transform: uppercase; letter-spacing: .06em;
+    color: var(--muted); background: var(--panel);
+    border: 1px solid var(--border-strong); border-radius: 999px; padding: 1px 8px;
+  }
+  .sent-body {
+    padding: 14px 16px 16px; color: var(--text);
+    white-space: pre-wrap; overflow-wrap: anywhere;
+  }
+  @media (max-width: 600px) {
+    .sent-body { padding-left: 12px; padding-right: 12px; }
+  }
+"""
+
+NEXT_TAGS = ("you", "wait", "send", "done")
+# "1. [send] reply to the client", "- [wait: supplier] answer": the item, then its tag.
+NEXT_ITEM = re.compile(r"^( {0,3})(?:\d{1,9}[.)]|[-*+])[ \t]+(.*)$")
+NEXT_TAG = re.compile(r"^\[(%s)(?:[ \t]*:[ \t]*([^\]]*?))?[ \t]*\][ \t]*(.*)$" % "|".join(NEXT_TAGS), re.I)
+# A [send] step names its draft by label, in straight or curly quotes.
+NEXT_QUOTED = re.compile(r'"([^"\n]+)"|“([^”\n]+)”')
+
+
+def next_steps_items(text):
+    """The Waiting on you list as [{tag, who, title, detail}], plus any Markdown
+    around it. Steps are the list items at the list's own indent; a line
+    indented under an item (a sub-list included), or straight after its text,
+    belongs to that item."""
+    items, extra, cur, prev, top = [], [], None, "", None
+    for line in text.split("\n"):
+        m = NEXT_ITEM.match(line)
+        if m and top is None:
+            top = len(m.group(1))
+        if m and not (cur is not None and len(m.group(1)) > top):
+            cur = {"first": m.group(2), "rest": []}
+            items.append(cur)
+        elif cur is not None and (not line.strip() or line[:1] in " \t" or prev.strip()):
+            cur["rest"].append(line)
+        else:
+            cur = None
+            extra.append(line)
+        prev = line
+    out = []
+    for item in items:
+        tag = NEXT_TAG.match(item["first"].strip())
+        out.append({
+            "tag": tag.group(1).lower() if tag else "",
+            "who": (tag.group(2) or "").strip() if tag else "",
+            "title": tag.group(3) if tag else item["first"].strip(),
+            "detail": textwrap.dedent("\n".join(item["rest"])).strip("\n"),
+        })
+    return out, "\n".join(extra).strip()
+
+
+# The card holds only the user's own manual work: a [send] or [wait] step, old
+# notes included, is left out, since drafts and Status say those.
+CARD_TAGS = ("you", "", "done")
+
+
+def owed_steps(text):
+    """next_steps_items, the steps the card shows."""
+    items, extra = next_steps_items(text)
+    return [it for it in items if it["tag"] in CARD_TAGS], extra
+
+
+def send_target(title, labels):
+    """Where a [send] step's title names a draft, as (start, end, label), or
+    None. labels holds the squashed labels of the page's drafts. A quoted
+    label wins; failing that, the longest label written out unquoted as a
+    whole phrase, any case, the earliest of equal lengths. Code spans and
+    links never count."""
+    shut = [m.span() for m in markdown._CODE_SPAN.finditer(title)]
+    shut += [m.span() for m in markdown._LINK.finditer(title)]
+
+    def free(start, end):
+        return not any(start < b and a < end for a, b in shut)
+
+    for m in NEXT_QUOTED.finditer(title):
+        want = squash_label(m.group(1) or m.group(2))
+        if want in labels and free(*m.span()):
+            return m.start(), m.end(), want
+    # Longest label first, then the earliest in the title, so two labels of
+    # one length never hang on set order. Only letters and digits bound the
+    # phrase: an underscore around it is emphasis, not part of a word.
+    hits = []
+    for want in labels:
+        words = want.split()
+        if not words:
+            continue
+        phrase = r"(?<![^\W_])%s(?![^\W_])" % r"\s+".join(map(re.escape, words))
+        m = next((m for m in re.finditer(phrase, title, re.I) if free(*m.span())), None)
+        if m:
+            hits.append((-len(want), m.start(), want, m.end()))
+    if hits:
+        _, start, want, end = min(hits)
+        return start, end, want
+    return None
+
+
+def squash_label(label):
+    return " ".join(str(label).split()).lower()
+
+
+def step_title(it, anchors):
+    """A step's title, the draft label it names a jump to that draft's card.
+    The title renders as one piece, the label held back by a placeholder,
+    so inline Markdown around it still pairs up."""
+    hit = send_target(it["title"], anchors) if it["tag"] == "send" else None
+    if not hit:
+        return markdown.inline(it["title"])
+    start, end, want = hit
+    title = it["title"]
+    out = markdown.inline(title[:start] + "\x01" + title[end:])
+    return out.replace("\x01", '<a class="ns-draft" href="#%s">%s</a>' % (
+        anchors[want], markdown.inline(title[start:end])), 1)
+
+
+def render_next_steps(text, anchors=None, ident=None):
+    """The Waiting on you card: the manual work owed before a draft goes
+    out, numbered, a pill per tag (an untagged step is [you]), the first step
+    not done marked now; [send] and [wait] steps are left out. anchors maps a draft label to its card's id, so an
+    old [send] step that names it, quoted or written out whole, jumps there."""
+    anchors = anchors or {}
+    items, extra = owed_steps(text)
+    now = next((i for i, it in enumerate(items) if it["tag"] != "done"), None)
+    rows = []
+    for i, it in enumerate(items):
+        tag = it["tag"] or "you"
+        label = "%s: %s" % (tag, it["who"]) if it["who"] else tag
+        cls = "ns" + (" ns-%s" % tag if tag else "") + (" is-now" if i == now else "")
+        pill = '<span class="ns-pill">%s</span>' % esc(label) if tag else "<span></span>"
+        detail = ('<div class="step-detail">%s</div>' % markdown.render(it["detail"])
+                  if it["detail"] else "")
+        rows.append('<li class="%s" data-tag="%s"><span class="ns-num">%d</span>%s'
+                    '<div class="ns-body"><span class="ns-title">%s</span>%s%s</div></li>'
+                    % (cls, esc(label), i + 1, pill, step_title(it, anchors),
+                       '<span class="ns-now">now</span>' if i == now else "", detail))
+    done = sum(1 for it in items if it["tag"] == "done")
+    count = '<span class="count">%d of %d done</span>' % (done, len(items)) if items else ""
+    parts = ['<section class="card next-steps"%s aria-label="Waiting on you">'
+             % (' id="%s"' % ident if ident else ""),
+             card_head("Waiting on you", extras=count)]
+    if rows:
+        parts.append('<ol class="ns-list">%s</ol>' % "".join(rows))
+    if extra:
+        parts.append('<div class="ns-extra">%s</div>' % markdown.render(extra))
+    parts.append("</section>")
+    return "".join(parts)
+
+
+RENDERERS = {"note": render_note, "doc": render_doc, "steps": render_steps,
+             "facts": render_facts, "graph": render_graph, "stats": render_stats,
+             "compare": render_compare, "media": render_media, "image": render_media,
+             "video": render_media}
+
+
+def build(payload, ver_url="", poll_ms=0, assets=None):
+    """Render a JSON payload. `assets` resolves its images and videos."""
+    with markdown.media(assets):
+        return _build(payload, ver_url, poll_ms)
+
+
+def _build(payload, ver_url, poll_ms):
+    title = payload.get("title") or "Loupe"
+    blocks = payload.get("blocks") or []
+
+    head = ['<header class="page">', "<h1>%s</h1>" % esc(title)]
+    if payload.get("subtitle"):
+        head.append("<p>%s</p>" % esc(payload["subtitle"]))
+    head.append('<div class="stamp">%s</div>' % datetime.now().strftime("%a %d %b %Y, %H:%M"))
+    head.append("</header>")
+
+    rendered, drafts = [], 0
+    for block in blocks:
+        kind = (block.get("type") or "draft").lower()
+        if kind in RENDERERS:
+            rendered.append(RENDERERS[kind](block))
+        else:
+            drafts += 1
+            rendered.append(render_draft(block, drafts))
+
+    if not rendered:
+        rendered.append('<p class="note">Nothing to review.</p>')
+
+    footer = ('<footer class="page">Edit anything before you copy. '
+              "<kbd>Ctrl</kbd>+<kbd>Enter</kbd> in a box copies it.</footer>") if drafts else ""
+
+    # The canvas code is ~350 lines and most pages hold no diagram, so it is
+    # emitted only when one is actually present.
+    graphed = any((b.get("type") or "").lower() == "graph" for b in blocks)
+    gated = any(b.get("gate") and (b.get("type") or "draft").lower() not in RENDERERS
+                for b in blocks)
+
+    return finish(title, head, rendered, footer,
+                  (GRAPH_CSS if graphed else "") + (ACTION_CSS if gated else ""),
+                  "<script>%s</script>" % GRAPH_JS if graphed else "",
+                  ver_url, poll_ms)
+
+
+def finish(title, head, rendered, footer, extra_css, extra_js, ver_url, poll_ms):
+    # Markdown makes these wherever it lands, so the page they land on is
+    # what asks for their styles. A tag never comes from escaped text.
+    blocks = "\n".join(rendered)
+    if any(tag in blocks for tag in FENCE_TAGS):
+        extra_css += FENCE_CSS
+    if any(tag in blocks for tag in MEDIA_TAGS):
+        extra_css += MEDIA_CSS
+    page = (PAGE.replace("__TITLE__", esc(title))
+                .replace("__HEADER__", "\n".join(head))
+                .replace("__BLOCKS__", blocks)
+                .replace("__FOOTER__", footer)
+                .replace("__EXTRA_CSS__", extra_css)
+                .replace("__EXTRA_JS__", extra_js))
+
+    # The version is a digest of the page as rendered, so an identical rerun
+    # produces an identical token and an open window stays put instead of
+    # flickering through a pointless reload.
+    version = hashlib.sha1(page.encode("utf-8")).hexdigest()[:16]
+    page = (page.replace("__VERSION__", version)
+                .replace("__VERURL__", ver_url)
+                .replace("__POLLMS__", str(int(poll_ms))))
+    return page, version
+
+
+# ---- Markdown pages ---------------------------------------------------------
+# Any Markdown file renders as a page, so the work lives in one place and the
+# page is a view of it. Only this path carries the timeline: a JSON payload
+# page has none.
+#
+#   # Garden shed rebuild               page title
+#   **Status:** BLOCKED: ...            leading "**Key:** value" lines, a facts card;
+#                                       a READY/BLOCKED/WAITING Status is its banner
+#   ## Waiting on you                   "1. [you] ...": a card right under the facts
+#                                       (the old "## Next steps" too)
+#   ## 2026-09-29 Ordered the timber    dated section: id, timeline entry
+#   ## Detail                           undated section, rendered as it is
+#   ```draft label="To the supplier" meta="Email" note="..." gate="..."
+#   literal text                        an editable draft card with Copy
+#   ```
+
+TICKET_KEY = re.compile(r"\b([A-Z][A-Z0-9]+-\d+)\b")
+# A title naming a ticket key ("ABC-123 Fix the login") links the key when
+# this is set, to the tracker's browse URL the key is appended to.
+TICKET_URL = os.environ.get("LOUPE_TICKET_URL", "")
+FRONTMATTER = re.compile(r"\A---[ \t]*\n(.*?)\n---[ \t]*(?:\n|\Z)", re.S)
+NOTE_FENCE = markdown._FENCE  # one fence rule, so a fence closes where it renders closed
+# A draft fence is our own syntax, and its attributes are free text that may
+# quote inline code, so it is matched before the CommonMark no-backtick rule.
+# "draft" must end in whitespace or the line, as "sent" must.
+DRAFT_FENCE = re.compile(r"^\s*(`{3,}|~{3,})\s*(draft)(?=\s|$)(.*)$")
+NOTE_HEADING = re.compile(r"^(#{1,2})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
+AGENT_TAG = re.compile(r"\s*\(agent\)$", re.I)
+NEXT_HEADING = re.compile(r"^\s*(?:waiting on you|next steps)\s*:?\s*$", re.I)
+# "**Key:** value", "**Key**: value", "**Key** value"; with a colon, the value may be empty.
+FACT_LINE = re.compile(r"^\*\*([^*]+?)(:?)\*\*(:?)(?:\s+(.*))?$")
+# Ids the page's own scripts and styles use; a section slug never takes one.
+RESERVED_IDS = ("loupe-timeline", "loupe-tip", "loupe-banner", "graph-overlay", "gtip")
+FENCE_ATTR = markdown.FENCE_ATTR
+SENT_FENCE = markdown.SENT_FENCE  # a record, not a draft: it stays in the Markdown
+HTML_COMMENT = re.compile(r"<!--.*?-->", re.S)
+
+# The header's copy buttons draw an icon, not a word: two overlapping
+# sheets, and a check that stands in for them once the copy lands.
+COPY_ICON = (
+    '<svg class="icon-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
+    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    '<rect x="9" y="9" width="12" height="12" rx="2"/>'
+    '<path d="M5 15H4.5A1.5 1.5 0 0 1 3 13.5v-9A1.5 1.5 0 0 1 4.5 3h9A1.5 1.5 0 0 1 15 4.5V5"/></svg>'
+    '<svg class="icon-done" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" '
+    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>')
+
+TIMELINE_CSS = """
+  /* ---- timeline ----
+     Built in the browser from every element carrying data-date: a sticky,
+     collapsible bar on narrow screens, a fixed rail beside the column on
+     wide ones. Each day is one row of a two-column grid: a quiet date,
+     written once, beside its events. One thin line runs between them with a
+     small node per day; the accent marks only the section being read. */
+  .note-sec + .note-sec, .note-sec + .card, .card + .note-sec { margin-top: 30px; }
+  .stamp a { color: var(--accent); text-underline-offset: 2px; }
+  /* Copy beside the title and the ticket key: quiet until hovered, and inline
+     so it rides the text it copies without changing the header's height. */
+  button.head-copy {
+    display: inline-flex; padding: 3px; margin-left: 6px; vertical-align: middle;
+    color: var(--faint); background: transparent; border-color: transparent; border-radius: 5px;
+  }
+  button.head-copy svg { width: 14px; height: 14px; }
+  button.head-copy .icon-done, button.head-copy.copied .icon-copy { display: none; }
+  button.head-copy.copied .icon-done { display: block; }
+  .head-last { white-space: nowrap; }
+  header.page h1 { overflow-wrap: anywhere; }
+  .stamp button.head-copy { padding: 2px; margin: 0 2px 0 3px; vertical-align: -3px; }
+  .stamp button.head-copy svg { width: 13px; height: 13px; }
+  button.head-copy:hover { color: var(--accent); border-color: var(--border); }
+  button.head-copy.copied { color: var(--ok); border-color: transparent; }
+  /* The page's title and ticket link stay pinned while the detail scrolls.
+     The negative margins cancel the padding, so nothing moves at rest; the
+     narrow-screen bar sticks just below it, at the height the script measures. */
+  header.page {
+    position: sticky; top: 0; z-index: 40;
+    margin: -12px -20px 17px; padding: 12px 20px 10px;
+    background: var(--bg); border-bottom: 1px solid var(--border);
+  }
+  .wrap [id] { scroll-margin-top: calc(var(--loupe-head, 0px) + 64px); }
+  #loupe-timeline {
+    position: sticky; top: var(--loupe-head, 0px); z-index: 50;
+    margin: -8px -20px 22px; padding: 8px 20px;
+    background: var(--bg); border-bottom: 1px solid var(--border);
+  }
+  #loupe-timeline summary {
+    display: flex; align-items: center; gap: 8px; cursor: pointer;
+    list-style: none; font-size: 13px; padding: 3px 0; min-width: 0;
+  }
+  #loupe-timeline summary::-webkit-details-marker { display: none; }
+  #loupe-timeline summary::before {
+    content: "\\25B8"; color: var(--faint); font-size: 11px; transition: transform .12s ease;
+  }
+  #loupe-timeline details[open] summary::before { transform: rotate(90deg); }
+  #loupe-timeline summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+  #loupe-timeline .tl-title {
+    font-size: 11px; font-weight: 650; letter-spacing: .07em; text-transform: uppercase;
+    color: var(--muted);
+  }
+  #loupe-timeline .tl-count { flex: none; font-size: 11px; color: var(--faint); font-variant-numeric: tabular-nums; }
+  #loupe-timeline .tl-latest {
+    color: var(--faint); font-size: 12.5px; min-width: 0;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  #loupe-timeline .tl-latest::before { content: "\\00b7"; margin-right: 8px; }
+  #loupe-timeline .tl-days {
+    list-style: none; margin: 6px 0 4px; padding: 0 4px 0 0;
+    max-height: 50vh; overflow-y: auto; overscroll-behavior: contain;
+    scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent;
+  }
+  /* Date | line | events. The line is one 1px segment per day, joined into a
+     single rule from the first day's node to the last event. */
+  #loupe-timeline .tl-day {
+    position: relative; display: grid; grid-template-columns: 40px minmax(0, 1fr);
+    column-gap: 15px; align-items: baseline;
+  }
+  #loupe-timeline .tl-day:not(:last-child) { padding-bottom: 8px; }
+  #loupe-timeline .tl-day::before {
+    content: ""; position: absolute; left: 47px; top: 0; bottom: 0;
+    width: 1px; background: var(--border);
+  }
+  #loupe-timeline .tl-day:first-child::before { top: 12px; }
+  #loupe-timeline .tl-day:last-child::before { bottom: 12px; }
+  #loupe-timeline .tl-day::after {
+    content: ""; position: absolute; left: 45px; top: 10px;
+    width: 5px; height: 5px; border-radius: 50%;
+    background: var(--border-strong); box-shadow: 0 0 0 3px var(--bg);
+  }
+  #loupe-timeline .tl-when {
+    display: flex; flex-direction: column; text-align: right;
+    font-size: 11.5px; line-height: 18px; color: var(--faint);
+    font-variant-numeric: tabular-nums; white-space: nowrap;
+  }
+  #loupe-timeline .tl-when:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 4px; }
+  #loupe-timeline .tl-age { font-size: 11px; line-height: 14px; }
+  /* The date's tooltip: the full date and time, one shared box. */
+  #loupe-timeline .tl-tip {
+    position: fixed; z-index: 60; max-width: 300px; padding: 6px 10px;
+    background: var(--panel); color: var(--text);
+    border: 1px solid var(--border-strong); border-radius: 8px; box-shadow: var(--shadow);
+    font-size: 12px; line-height: 1.5; white-space: pre-line; pointer-events: none;
+    visibility: hidden;
+  }
+  #loupe-timeline .tl-tip.is-shown { visibility: visible; }
+  #loupe-timeline .tl-events { list-style: none; margin: 0; padding: 0; }
+  #loupe-timeline .tl-event { position: relative; }
+  #loupe-timeline .tl-item {
+    display: block; padding: 3px 8px;
+    border-radius: 6px; color: var(--muted); text-decoration: none;
+    font-size: 13px; line-height: 1.4;
+    transition: background-color .12s ease, color .12s ease;
+  }
+  #loupe-timeline .tl-label {
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+    overflow: hidden; overflow-wrap: anywhere;
+  }
+  #loupe-timeline .tl-event.is-newest .tl-item,
+  #loupe-timeline .tl-item:hover { color: var(--text); }
+  #loupe-timeline .tl-item:hover { background: var(--panel); }
+  #loupe-timeline .tl-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  /* The one accent: a short bar over the line (and over a day's node) beside
+     the section in view. */
+  #loupe-timeline .tl-event::before {
+    content: ""; position: absolute; z-index: 1; left: -9px; top: 3px; bottom: 3px;
+    width: 3px; border-radius: 2px; background: transparent;
+    transition: background-color .15s ease;
+  }
+  #loupe-timeline .tl-event.is-current::before { background: var(--accent); }
+  #loupe-timeline .tl-event.is-current .tl-item { color: var(--text); }
+  .tl-flash { animation: tl-flash 1.8s ease-out; border-radius: 8px; }
+  @keyframes tl-flash {
+    0%, 35% { box-shadow: 0 0 0 4px var(--accent-soft), 0 0 0 5px var(--accent);
+              background-color: var(--accent-soft); }
+    100% { box-shadow: 0 0 0 4px transparent, 0 0 0 5px transparent; }
+  }
+  @media (min-width: 1360px) {
+    .wrap [id] { scroll-margin-top: calc(var(--loupe-head, 0px) + 24px); }
+    #loupe-timeline {
+      /* Narrower just past the breakpoint, so its right edge keeps 20px. */
+      position: fixed; top: 40px; left: calc(50% + 426px); width: min(260px, calc(50% - 446px));
+      margin: 0; padding: 0; border: 0; background: transparent;
+    }
+    #loupe-timeline summary { cursor: default; pointer-events: none; padding: 0 0 4px 63px; }
+    #loupe-timeline summary::before, #loupe-timeline .tl-latest { display: none; }
+    #loupe-timeline .tl-days { max-height: calc(100vh - 116px); }
+  }
+  @media (max-width: 600px) {
+    header.page, #loupe-timeline { margin-left: -14px; margin-right: -14px; padding-left: 14px; padding-right: 14px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    #loupe-timeline *, .tl-flash { transition: none; animation: none; }
+  }
+"""
+
+TIMELINE_JS = """
+(function () {
+  /* Read from the DOM rather than from data baked into the script, so the
+     timeline is always exactly the dated sections on the page. The location
+     hash is never touched: #loupe is the marker the tab group extension
+     keys on. */
+  var ISO = /^\\d{4}-\\d{2}-\\d{2}$/;
+  var WIDE = window.matchMedia('(min-width: 1360px)');
+  var DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  var WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  var MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August',
+                     'September', 'October', 'November', 'December'];
+  var HHMM = /^\\d{2}:\\d{2}$/;
+  var TIME_TEXT = /(?:\\bat\\s+)?\\bT?\\d{1,2}:\\d{2}(?::\\d{2})?(?:\\s*[ap]\\.?m\\b\\.?)?/i;
+
+  function squash(t) { return (t || '').replace(/\\s+/g, ' ').trim(); }
+
+  function local(iso) {
+    var p = iso.split('-');
+    return new Date(+p[0], p[1] - 1, +p[2]);
+  }
+  // "Mon 29 Sep", with the year only when it is not this one.
+  function friendly(iso) {
+    var d = local(iso);
+    var s = DAYS[d.getDay()] + ' ' + d.getDate() + ' ' + MONTHS[d.getMonth()];
+    return d.getFullYear() === new Date().getFullYear() ? s : s + ' ' + d.getFullYear();
+  }
+  // "29 Sep", for the rail's date column; the weekday is in its tooltip.
+  function short(iso) {
+    var d = local(iso);
+    return d.getDate() + ' ' + MONTHS[d.getMonth()];
+  }
+  // "Tuesday, 29 September 2026", for the date's own tooltip.
+  function full(iso) {
+    var d = local(iso);
+    return WEEKDAYS[d.getDay()] + ', ' + d.getDate() + ' ' + MONTH_NAMES[d.getMonth()] + ' ' + d.getFullYear();
+  }
+  function age(iso) {
+    var now = new Date();
+    var today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    return Math.round((today - local(iso)) / 86400000);
+  }
+  // "6 days ago": the same steps as relative(), spelled out.
+  function ago(iso) {
+    var n = age(iso);
+    function count(k, unit) { return k + ' ' + unit + (k === 1 ? '' : 's'); }
+    if (n === 0) { return 'today'; }
+    if (n === 1) { return 'yesterday'; }
+    if (n === -1) { return 'tomorrow'; }
+    if (n < 0) { return 'in ' + count(-n, 'day'); }
+    if (n < 14) { return count(n, 'day') + ' ago'; }
+    if (n < 60) { return count(Math.round(n / 7), 'week') + ' ago'; }
+    if (n < 365) { return count(Math.round(n / 30), 'month') + ' ago'; }
+    return count(Math.round(n / 365), 'year') + ' ago';
+  }
+  // The date's tooltip: the full date, with the time its heading wrote (as
+  // written, never converted or invented), and its age. A day whose
+  // entries carry different times lists each "HH:MM label" on its own line.
+  function dayTip(date, entries) {
+    var timed = entries.filter(function (e) { return e.time; });
+    var times = timed.map(function (e) { return e.time; }).filter(function (t, i, all) {
+      return all.indexOf(t) === i;
+    });
+    if (!timed.length) { return full(date) + ' \\u00b7 ' + ago(date); }
+    if (times.length === 1 && timed.length === entries.length) {
+      return full(date) + ', ' + times[0] + ' \\u00b7 ' + ago(date);
+    }
+    return [full(date) + ' \\u00b7 ' + ago(date)].concat(timed.map(function (e) {
+      // The label still says the time as the heading wrote it; said once here.
+      var label = e.label.replace(TIME_TEXT, ' ').replace(/^[\\s,:]+|[\\s,:]+$/g, '');
+      return e.time + ' ' + (squash(label) || e.label);
+    })).join('\\n');
+  }
+  function relative(iso) {
+    var n = age(iso);
+    if (n === 0) { return 'today'; }
+    if (n === 1) { return 'yesterday'; }
+    if (n === -1) { return 'tomorrow'; }
+    if (n < 0) { return 'in ' + (-n) + 'd'; }
+    if (n < 14) { return n + 'd ago'; }
+    if (n < 60) { return Math.round(n / 7) + 'w ago'; }
+    if (n < 365) { return Math.round(n / 30) + 'mo ago'; }
+    return Math.round(n / 365) + 'y ago';
+  }
+
+  var items = [];
+  document.querySelectorAll('.wrap [data-date][id]').forEach(function (el) {
+    var d = el.getAttribute('data-date');
+    if (!ISO.test(d)) { return; }
+    var t = el.getAttribute('data-time');
+    items.push({ date: d, time: HHMM.test(t) ? t : '', label: squash(el.getAttribute('data-event')) || 'Update',
+                 el: el });
+  });
+  if (!items.length) { return; }
+
+  // Date first, then page order, so two events on one day read top to bottom.
+  items.sort(function (a, b) {
+    if (a.date !== b.date) { return a.date < b.date ? -1 : 1; }
+    return (a.el.compareDocumentPosition(b.el) & 4) ? -1 : 1;
+  });
+  var newest = items[items.length - 1];
+
+  var nav = document.createElement('nav');
+  nav.id = 'loupe-timeline';
+  nav.setAttribute('aria-label', 'Timeline');
+  var box = document.createElement('details');
+  box.open = WIDE.matches;
+  var sum = document.createElement('summary');
+  sum.innerHTML = '<span class="tl-title">Timeline</span><span class="tl-count"></span>'
+    + '<span class="tl-latest"></span>';
+  sum.querySelector('.tl-count').textContent = String(items.length);
+  sum.querySelector('.tl-count').setAttribute('aria-label', items.length + ' events');
+  sum.querySelector('.tl-latest').textContent = 'Latest: ' + newest.label + ', ' + relative(newest.date);
+  box.appendChild(sum);
+  // On a wide window the rail is always open and its summary only a title:
+  // out of the tab order, and no click or key can fold it.
+  function railMode() { sum.tabIndex = WIDE.matches ? -1 : 0; }
+  railMode();
+  sum.addEventListener('click', function (e) { if (WIDE.matches) { e.preventDefault(); } });
+
+  function flash(el) {
+    el.classList.remove('tl-flash');
+    void el.offsetWidth;
+    el.classList.add('tl-flash');
+    clearTimeout(el._tl);
+    el._tl = setTimeout(function () { el.classList.remove('tl-flash'); }, 1900);
+  }
+
+  var list = document.createElement('ol');
+  list.className = 'tl-days';
+  var day = null, days = [];
+  items.forEach(function (item) {
+    if (!day || day.date !== item.date) {
+      var dli = document.createElement('li');
+      dli.className = 'tl-day';
+      // The date once per day. Under it, only what the date alone does not
+      // say: a year that is not this one, and how long ago the newest day was.
+      // Hovering or focusing it shows the full date and time.
+      var head = document.createElement('div');
+      head.className = 'tl-when';
+      head.tabIndex = 0;
+      head.setAttribute('aria-describedby', 'loupe-tip');
+      var when = document.createElement('time');
+      when.setAttribute('datetime', item.date);
+      when.textContent = short(item.date);
+      head.appendChild(when);
+      var year = item.date.slice(0, 4);
+      [year === String(new Date().getFullYear()) ? '' : year,
+       item.date === newest.date ? relative(item.date) : ''].forEach(function (text) {
+        if (!text) { return; }
+        var note = document.createElement('span');
+        note.className = 'tl-age';
+        note.textContent = text;
+        head.appendChild(note);
+      });
+      var events = document.createElement('ol');
+      events.className = 'tl-events';
+      dli.appendChild(head);
+      dli.appendChild(events);
+      list.appendChild(dli);
+      day = { date: item.date, events: events, head: head, items: [] };
+      days.push(day);
+    }
+    day.items.push(item);
+    var li = document.createElement('li');
+    li.className = 'tl-event' + (item === newest ? ' is-newest' : '');
+    var row = document.createElement('a');
+    row.className = 'tl-item';
+    row.href = '#' + item.el.id;
+    // The full label, however the rail clamps it, with the weekday and age.
+    row.title = item.label + '\\n' + friendly(item.date) + ', ' + relative(item.date);
+    var what = document.createElement('span');
+    what.className = 'tl-label';
+    what.textContent = item.label;
+    row.appendChild(what);
+    row.addEventListener('click', function (e) {
+      e.preventDefault();
+      if (!WIDE.matches) { box.open = false; }
+      pinned = item;
+      mark(item);
+      item.el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      flash(item.el);
+    });
+    item.li = li;
+    item.row = row;
+    li.appendChild(row);
+    day.events.appendChild(li);
+  });
+  box.appendChild(list);
+  nav.appendChild(box);
+
+  // One tooltip for every date, placed under the date it describes (above,
+  // near the bottom of the window) and kept inside the window.
+  var tip = document.createElement('div');
+  tip.className = 'tl-tip';
+  tip.id = 'loupe-tip';
+  tip.setAttribute('role', 'tooltip');
+  nav.appendChild(tip);
+  function showTip(head) {
+    tip.textContent = head._tip;
+    tip.classList.add('is-shown');
+    var r = head.getBoundingClientRect();
+    var top = r.bottom + 6;
+    if (top + tip.offsetHeight > window.innerHeight - 8) { top = Math.max(8, r.top - 6 - tip.offsetHeight); }
+    tip.style.top = top + 'px';
+    tip.style.left = Math.max(8, Math.min(r.left, window.innerWidth - 8 - tip.offsetWidth)) + 'px';
+  }
+  function hideTip() { tip.classList.remove('is-shown'); }
+  days.forEach(function (d) {
+    d.head._tip = dayTip(d.date, d.items);
+    d.head.addEventListener('mouseenter', function () { showTip(d.head); });
+    d.head.addEventListener('focus', function () { showTip(d.head); });
+    d.head.addEventListener('mouseleave', function () {
+      if (document.activeElement === d.head) { showTip(d.head); } else { hideTip(); }
+    });
+    d.head.addEventListener('blur', hideTip);
+    d.head.addEventListener('keydown', function (e) { if (e.key === 'Escape') { hideTip(); } });
+  });
+  list.addEventListener('scroll', hideTip, { passive: true });
+  window.addEventListener('scroll', hideTip, { passive: true });
+
+  // Scrollspy: the row of the dated section under the reading line is
+  // highlighted. A click pins its row until the reader scrolls by hand, so
+  // the smooth scroll does not flicker through the sections it passes.
+  var current = null, pinned = null, queued = false;
+  function mark(item) {
+    if (item === current) { return; }
+    if (current) { current.li.classList.remove('is-current'); current.row.removeAttribute('aria-current'); }
+    current = item;
+    if (!item) { return; }
+    item.li.classList.add('is-current');
+    item.row.setAttribute('aria-current', 'location');
+    var top = item.li.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop;
+    var view = list.clientHeight;
+    if (view && (top < list.scrollTop || top + item.li.offsetHeight > list.scrollTop + view)) {
+      list.scrollTop = top - view / 3;
+    }
+  }
+  function spy() {
+    queued = false;
+    if (pinned) { mark(pinned); return; }
+    // The line sits below whatever is pinned over the content: the header,
+    // and on a narrow screen the bar stuck under it. It also sits below where
+    // a clicked section lands, so that section is still the one being read.
+    var cover = header ? header.getBoundingClientRect().bottom : 0;
+    if (!WIDE.matches) { cover = Math.max(cover, nav.getBoundingClientRect().bottom); }
+    var land = parseFloat(getComputedStyle(items[0].el).scrollMarginTop) || 0;
+    var line = Math.max(Math.min(window.innerHeight * 0.3, 160), cover + 8, land + 8);
+    var atEnd = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2;
+    // The last dated section to start above the line, while any of it is
+    // still showing below the cover; at the very bottom, the lowest one
+    // showing. In the gap just after a section slides under the cover, the
+    // next, but only when nothing else sits between them: in an undated
+    // section, nothing.
+    var hit = null, hitTop = -Infinity, lowest = null, lowTop = -Infinity;
+    var passedBottom = -Infinity, next = null, nextTop = Infinity;
+    items.forEach(function (item) {
+      var r = item.el.getBoundingClientRect();
+      if (r.top <= line) { passedBottom = Math.max(passedBottom, r.bottom); }
+      if (r.bottom <= cover || r.top >= window.innerHeight) { return; }
+      if (r.top <= line && r.top > hitTop) { hit = item; hitTop = r.top; }
+      if (r.top > line && r.top < nextTop) { next = item; nextTop = r.top; }
+      if (atEnd && r.top > lowTop) { lowest = item; lowTop = r.top; }
+    });
+    mark(lowest || hit || (nextTop - passedBottom <= 40 ? next : null));
+  }
+  function queue() { if (!queued) { queued = true; requestAnimationFrame(spy); } }
+  function unpin() { if (pinned) { pinned = null; queue(); } }
+  window.addEventListener('scroll', queue, { passive: true });
+  window.addEventListener('resize', queue);
+  // A key that scrolls the page unpins wherever focus is: after a click the
+  // focus stays on the row, inside the nav.
+  var SCROLL_KEYS = /^( |Spacebar|PageUp|PageDown|Home|End|ArrowUp|ArrowDown|Up|Down)$/;
+  ['wheel', 'touchstart', 'mousedown', 'keydown'].forEach(function (type) {
+    window.addEventListener(type, function (e) {
+      if (!nav.contains(e.target) || (type === 'keydown' && SCROLL_KEYS.test(e.key))) { unpin(); }
+    }, { passive: true });
+  });
+
+  // The page script has already restored the scroll position of a hot
+  // reload; on a narrow screen the bar is in the flow, so hold the content
+  // still by scrolling past whatever the bar pushed down.
+  var wrap = document.querySelector('.wrap');
+  var header = wrap.querySelector('header.page');
+  var anchorEl = header ? header.nextElementSibling : wrap.firstElementChild;
+  var before = anchorEl ? anchorEl.getBoundingClientRect().top : 0;
+  if (header) { header.insertAdjacentElement('afterend', nav); }
+  else { wrap.insertBefore(nav, wrap.firstChild); }
+  // The pinned header's height, so the bar sticks below it and a section
+  // scrolled to lands clear of it; a title that rewraps changes it.
+  function headHeight() {
+    if (header) { document.documentElement.style.setProperty('--loupe-head', header.offsetHeight + 'px'); }
+  }
+  headHeight();
+  window.addEventListener('resize', headHeight);
+  if (anchorEl && window.scrollY > 0) {
+    window.scrollBy(0, anchorEl.getBoundingClientRect().top - before);
+  }
+  spy();
+
+  if (WIDE.addEventListener) {
+    WIDE.addEventListener('change', function () {
+      if (WIDE.matches) { box.open = true; }
+      railMode();
+      queue();
+    });
+  }
+  box.addEventListener('toggle', queue);
+})();
+"""
+
+
+def warn(msg):
+    print("loupe: %s" % msg, file=sys.stderr)
+
+
+def _strip_comments(md):
+    """Drop HTML comments outside code fences: notes templates carry them as
+    guidance for the writer, and markdown.py would print them as text."""
+    out, chunk, fence = [], [], None
+
+    def flush():
+        if chunk:
+            out.extend(HTML_COMMENT.sub("", "\n".join(chunk)).split("\n"))
+            del chunk[:]
+
+    for line in md.split("\n"):
+        m = DRAFT_FENCE.match(line) or SENT_FENCE.match(line) or NOTE_FENCE.match(line)
+        if fence is not None:
+            out.append(line)
+            if markdown._closes(line, fence):
+                fence = None
+        elif m:
+            flush()
+            fence = m.group(1)
+            out.append(line)
+        else:
+            chunk.append(line)
+    flush()
+    return "\n".join(out)
+
+
+def parse_notes(md):
+    """Split Markdown notes into a title, leading facts, and sections.
+
+    Each section is {heading, date, event, parts}; parts are ("md", text) and
+    ("draft", attrs, body) in source order. Text before the first "##" is
+    section zero with heading None.
+    """
+    md = md.replace("\r\n", "\n")
+    # YAML frontmatter is the file's own metadata, not page content: dropped,
+    # but its title stands in when there is no "# " heading.
+    front, meta = FRONTMATTER.match(md), {}
+    if front:
+        for line in front.group(1).split("\n"):
+            key, sep, value = line.partition(":")
+            if sep:
+                meta[key.strip().lower()] = value.strip().strip("\"'")
+        md = md[front.end():]
+    lines = _strip_comments(md).split("\n")
+    title, facts = None, []
+    sections = [{"heading": None, "date": None, "event": None, "parts": []}]
+    buf, fence = [], None
+
+    def flush():
+        text = "\n".join(buf).strip("\n")
+        if text.strip():
+            sections[-1]["parts"].append(("md", text))
+        del buf[:]
+
+    for line in lines:
+        if fence is not None:
+            if markdown._closes(line, fence["mark"]):
+                if fence["kind"] == "draft":
+                    sections[-1]["parts"].append(("draft", fence["attrs"], "\n".join(fence["body"])))
+                else:
+                    buf.append(line)
+                fence = None
+            elif fence["kind"] == "draft":
+                fence["body"].append(line)
+            else:
+                buf.append(line)
+            continue
+
+        m = DRAFT_FENCE.match(line) or SENT_FENCE.match(line) or NOTE_FENCE.match(line)
+        if m:
+            if m.group(2) == "draft":
+                flush()
+                fence = {"kind": "draft", "mark": m.group(1), "body": [],
+                         "attrs": dict(FENCE_ATTR.findall(m.group(3)))}
+            else:
+                fence = {"kind": "code", "mark": m.group(1)}
+                buf.append(line)
+            continue
+
+        head = NOTE_HEADING.match(line)
+        if len(sections) == 1:
+            ahead = not sections[0]["parts"] and not "\n".join(buf).strip()
+            if title is None and head and len(head.group(1)) == 1 and ahead:
+                title = head.group(2)
+                continue
+            fact = FACT_LINE.match(line.strip())
+            if fact and ahead and (fact.group(4) or fact.group(2) or fact.group(3)):
+                facts.append([fact.group(1).strip(), (fact.group(4) or "").strip()])
+                continue
+
+        if head and len(head.group(1)) == 2:
+            flush()
+            heading = head.group(2)
+            date, event = heading_date(heading)
+            sections.append({"heading": heading, "date": date, "event": event, "parts": []})
+            continue
+        buf.append(line)
+
+    if fence is not None:
+        warn("an unclosed %s fence runs to the end of the notes" % fence["kind"])
+        if fence["kind"] == "draft":
+            sections[-1]["parts"].append(("draft", fence["attrs"], "\n".join(fence["body"])))
+    flush()
+    return title or meta.get("title") or None, facts, sections
+
+
+def heading_date(heading):
+    """(date, event) for a heading that names its day, first or last, by the
+    rule --extract uses; else (None, None). The event is what the timeline
+    shows: the heading as plain text, without the date or a closing "(agent)"."""
+    text = markdown.plain(heading)
+    date = extract.event_date(text)
+    if not date:
+        return None, None
+    return date, AGENT_TAG.sub("", extract.without_date(text, date))
+
+
+def heading_time(heading, date):
+    """"18:19" for a heading whose date is followed by a time, "2026-09-30
+    18:19" or "2026-09-30 6:19 PM", else None. The time is as written in the
+    notes, never converted, and never invented when there is none."""
+    m = re.search(r"(?<![\d-])%s(?:T|,?[ \t]+(?:at[ \t]+)?)(\d{1,2}):(\d{2})(?::\d{2})?"
+                  r"(?:[ \t]*([ap])\.?m\b\.?)?(?![\d:])" % re.escape(date),
+                  markdown.plain(heading), re.I)
+    if not m:
+        return None
+    hour, minute, half = int(m.group(1)), int(m.group(2)), (m.group(3) or "").lower()
+    if minute > 59 or (half and not 1 <= hour <= 12) or hour > 23:
+        return None
+    if half:
+        hour = hour % 12 + (12 if half == "p" else 0)
+    return "%02d:%02d" % (hour, minute)
+
+
+def order_problems(sections):
+    """What is out of order among the dated sections, oldest first being the
+    rule: a list of messages, empty when the order is right. Undated sections
+    are not checked. A time compares only against a time on the same day."""
+    dated = [(i, sec["date"], heading_time(sec["heading"], sec["date"]), sec)
+             for i, sec in enumerate(sections) if sec["date"]]
+
+    def older(a, b):
+        return a[1] < b[1] or (a[1] == b[1] and a[2] and b[2] and a[2] < b[2])
+
+    # Each section is compared with the newest seen so far, not its neighbour,
+    # so an untimed section cannot hide a time order broken around it.
+    problems, seen = [], None
+    for d in dated:
+        if seen and older(d, seen):
+            problems.append("## %s comes after ## %s, which is newer"
+                            % (d[3]["heading"], seen[3]["heading"]))
+        elif not (seen and seen[1] == d[1] and seen[2] and not d[2]):
+            seen = d
+    if not dated:
+        return problems
+    newest = max(dated, key=lambda d: (d[1], d[2] or ""))
+    if any(p[0] == "draft" for p in newest[3]["parts"]):
+        for d in dated:
+            sent = any(SENT_FENCE.match(line) for p in d[3]["parts"] if p[0] == "md"
+                       for line in p[1].split("\n"))
+            if d[0] > newest[0] and sent and older(d, newest):
+                problems.append("a sent fence in ## %s comes after the draft in ## %s, "
+                                "the newest section" % (d[3]["heading"], newest[3]["heading"]))
+    return problems
+
+
+def slug(text, limit=48):
+    s = re.sub(r"[^a-z0-9]+", "-", str(text).lower()).strip("-")
+    return s[:limit].rstrip("-")
+
+
+def unique_id(base, used):
+    candidate, n = base, 1
+    while candidate in used:
+        n += 1
+        candidate = "%s-%d" % (base, n)
+    used.add(candidate)
+    return candidate
+
+
+def build_notes(md, name="", ver_url="", poll_ms=0, assets=None):
+    """Render a page from Markdown notes, with a timeline of its dated
+    sections. `assets` resolves its images and videos."""
+    with markdown.media(assets):
+        return _build_notes(md, name, ver_url, poll_ms)
+
+
+def _build_notes(md, name, ver_url, poll_ms):
+    title, facts, sections = parse_notes(md)
+    title = title or name or "Loupe"
+    key = TICKET_KEY.search(title) if TICKET_URL else None
+
+    # Quick copies of the title and the ticket link, for pasting elsewhere.
+    # The title's last word holds on to its button, so a full line wraps the
+    # two together rather than leaving the button alone on a line of its own.
+    # A last word too long for a phone's line (a URL, a path) is left free to
+    # break inside itself instead, or it would push the header off screen.
+    copy_btn = ('<button class="head-copy" data-copy data-raw="%s" title="%s" aria-label="%s" '
+                'type="button">' + COPY_ICON + '</button>')
+    lead, gap, last = title.rpartition(" ")
+    glue = '<span class="head-last">%s%s</span>' if len(last) <= 24 else "%s%s"
+    head = ['<header class="page">', "<h1>%s%s%s</h1>" % (esc(lead), gap, glue % (
+        esc(last), copy_btn % (esc(title), "Copy the title", "Copy title")))]
+    stamp = datetime.now().strftime("%a %d %b %Y, %H:%M")
+    if key:
+        url = TICKET_URL + key.group(1)
+        stamp = '<a href="%s" target="_blank" rel="noopener noreferrer">%s</a>%s, %s' % (
+            esc(url), key.group(1), copy_btn % (esc(url), "Copy the ticket link", "Copy ticket link"),
+            stamp)
+    head.append('<div class="stamp">%s</div>' % stamp)
+    head.append("</header>")
+
+    rendered, drafts, gated, used = [], 0, False, set(RESERVED_IDS)
+    if facts:
+        rendered.append(render_facts({"items": facts}, states=True))
+
+    # The first undated "## Waiting on you" (or the old "## Next steps")
+    # leaves the flow and sits right under the facts, so the manual work owed
+    # is the first thing on the page. With no step of the user's left in it, there
+    # is no card, and no gate links back to one.
+    nxt = next((sec for sec in sections[1:] if not sec["date"]
+                and NEXT_HEADING.match(markdown.plain(sec["heading"]))), None)
+    back, anchors = None, {}
+    steps_md = ""
+    if nxt is not None:
+        steps_md = "\n\n".join(p[1] for p in nxt["parts"] if p[0] == "md")
+    owed = owed_steps(steps_md)[0]
+    if owed:
+        back = unique_id("waiting-on-you", used)
+        # A draft a [send] step names by label gets an anchor to jump to;
+        # the first draft of that label, when two share one.
+        named = {squash_label(p[1]["label"]) for sec in sections for p in sec["parts"]
+                 if p[0] != "md" and p[1].get("label")}
+        for it in owed:
+            hit = send_target(it["title"], named) if it["tag"] == "send" else None
+            if hit and hit[2] not in anchors:
+                anchors[hit[2]] = unique_id(slug("draft " + hit[2]), used)
+    linked = set()
+
+    def parts_html(parts, lead=""):
+        nonlocal drafts, gated
+        out = []
+        for part in parts:
+            if part[0] == "md":
+                out.append('<div class="doc doc-plain">%s</div>' % markdown.render(lead + part[1]))
+                lead = ""
+            else:
+                drafts += 1
+                attrs = part[1]
+                gated = gated or bool(attrs.get("gate"))
+                want = squash_label(attrs.get("label") or "")
+                ident = anchors.get(want) if want not in linked else None
+                linked.add(want)
+                out.append(render_draft({"label": attrs.get("label"), "meta": attrs.get("meta"),
+                                         "note": attrs.get("note"), "gate": attrs.get("gate"),
+                                         "body": part[2]}, drafts, ident=ident, back=back))
+        if lead:
+            out.insert(0, '<div class="doc doc-plain">%s</div>' % markdown.render(lead))
+        return out
+
+    if nxt is not None:
+        if owed:
+            rendered.append(render_next_steps(steps_md, anchors, back))
+        rendered.extend(parts_html([p for p in nxt["parts"] if p[0] != "md"]))
+
+    rendered.extend(parts_html(sections[0]["parts"]))
+    for n, sec in enumerate(sections[1:], 1):
+        if sec is nxt:
+            continue
+        if sec["date"]:
+            ident = unique_id(slug("%s %s" % (sec["date"], sec["event"])), used)
+            attrs = ' id="%s" data-date="%s" data-event="%s"' % (
+                ident, sec["date"], esc(sec["event"] or "Update"))
+            time = heading_time(sec["heading"], sec["date"])
+            if time:
+                attrs += ' data-time="%s"' % time
+        else:
+            attrs = ' id="%s"' % unique_id(slug(sec["heading"]) or "s-%d" % n, used)
+        inner = parts_html(sec["parts"], lead="## %s\n\n" % sec["heading"])
+        rendered.append('<section class="note-sec"%s>\n%s\n</section>' % (attrs, "\n".join(inner)))
+
+    if not rendered:
+        rendered.append('<p class="note">Nothing in the notes yet.</p>')
+    footer = ('<footer class="page">Edit anything before you copy. '
+              "<kbd>Ctrl</kbd>+<kbd>Enter</kbd> in a box copies it.</footer>") if drafts else ""
+    acting = (bool(owed) or gated
+              or any(k.strip().lower() == "status" and STATE_VALUE.match(v) for k, v in facts))
+    return finish(title, head, rendered, footer,
+                  TIMELINE_CSS + (ACTION_CSS if acting else ""),
+                  "<script>%s</script>" % (TIMELINE_JS + (ACTION_JS if nxt is not None else "")),
+                  ver_url, poll_ms)
+
+
+POLL_MS = 1500
+CHANNEL_TTL_DAYS = 14
+
+
+def default_channel():
+    """One channel per agent session, derived automatically.
+
+    Parallel sessions must not share a channel: they would overwrite each
+    other's page and hot-reload each other's window. Taking the id from the
+    environment means that separation holds even when the caller passes no
+    --channel at all.
+    """
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    safe = re.sub(r"[^A-Za-z0-9]", "", sid)[:8]
+    return "s-" + safe if safe else "session"
+
+
+def md_channel(path):
+    """One channel per Markdown file, keyed by its absolute path: one file is
+    one page and one tab, whichever session renders it."""
+    path = os.path.realpath(path)
+    stem = slug(os.path.splitext(os.path.basename(path))[0], 32) or "notes"
+    return "md-%s-%s" % (stem, hashlib.sha1(path.encode("utf-8")).hexdigest()[:8])
+
+
+def channel_paths(channel):
+    base = os.path.join(CACHE_DIR, channel)
+    return base + ".html", base + ".ver.js", base + ".state.json"
+
+
+def out_paths(out):
+    """An --out page behaves like a channel: it hot-reloads and keeps one tab.
+
+    Its marker and state sit in a hidden .loupe/ folder beside it, so a
+    tracked folder gains one directory to ignore rather than two stray files
+    per page. Without them every rewrite left the open tab stale and every
+    --open launched another tab.
+    """
+    page = os.path.abspath(out)
+    folder, name = os.path.split(page)
+    stem = name[:-5] if name.endswith(".html") else name
+    side = os.path.join(folder, ".loupe")
+    return page, os.path.join(side, stem + ".ver.js"), os.path.join(side, stem + ".state.json")
+
+
+def assets_folder(ver_path):
+    """A page's copied images and videos, beside its version marker."""
+    return ver_path[:-len(".ver.js")] + ".assets"
+
+
+def read_state(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {}
+
+
+def write_state(path, state):
+    try:
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(state, fh, indent=2)
+    except OSError:
+        pass
+
+
+def prune():
+    cutoff = time.time() - CHANNEL_TTL_DAYS * 86400
+    try:
+        names = os.listdir(CACHE_DIR)
+    except OSError:
+        return
+
+    # Channels: drop the whole set (page, marker, state, assets) once
+    # untouched for a fortnight. A live window polls its own marker, so
+    # anything this old has no reader left.
+    for name in names:
+        if not name.endswith(".html"):
+            continue
+        page = os.path.join(CACHE_DIR, name)
+        try:
+            if os.path.getmtime(page) >= cutoff:
+                continue
+        except OSError:
+            continue
+        for path in (page, page[:-5] + ".ver.js", page[:-5] + ".state.json"):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        shutil.rmtree(page[:-5] + ".assets", ignore_errors=True)
+
+
+# ---- the browser ------------------------------------------------------------
+# Two platforms, one behaviour: the page opens as a tab carrying the #loupe
+# marker, a tab already showing it is found through the debug browser's
+# DevTools HTTP endpoint (/json/list) and brought forward instead of opened
+# again, and when that endpoint cannot be reached the state file is trusted.
+#
+# macOS: `open -a "Microsoft Edge Dev"` (else Microsoft Edge, else the system
+# default), with Edge Dev's debug port on 9222. The system default browser is
+# never changed: the app is named on every open.
+#
+# WSL: Windows Chrome, as chrome.exe, into the debug profile when the debug
+# Chrome is listening on its port (9223), so agents can see the page.
+
+MAC = sys.platform == "darwin"
+WSL = not MAC and ("microsoft" in platform.release().lower() or bool(os.environ.get("WSL_DISTRO_NAME")))
+DEBUG_PORT = os.environ.get("LOUPE_DEBUG_PORT") or ("9223" if WSL else "9222")
+MAC_BROWSERS = ("Microsoft Edge Dev", "Microsoft Edge")
+
+# Chrome and Edge cannot put a tab in a group from the command line, so the
+# page opens as a plain tab carrying this hash, and the extension in
+# extension/ moves every tab that has it into the one "Loupe Artifacts" group.
+# The hash is inert to the page itself and survives its hot reload.
+LOUPE_MARKER = "#loupe"
+EXTENSION_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "extension")
+
+
+def configured_browser():
+    """The "browser" in config.json, or None. A missing file is normal; a
+    file that is not valid JSON, or a browser that is not a name, is warned
+    about and ignored."""
+    try:
+        with open(CONFIG_FILE, encoding="utf-8") as fh:
+            text = fh.read()
+    except OSError:
+        return None
+    try:
+        config = json.loads(text)
+    except ValueError as e:
+        warn("ignoring %s: not valid JSON (%s)" % (CONFIG_FILE, e))
+        return None
+    browser = config.get("browser") if isinstance(config, dict) else None
+    if browser is None:
+        return None
+    if not isinstance(browser, str) or not browser.strip():
+        warn('ignoring "browser" in %s: expected an app or command name' % CONFIG_FILE)
+        return None
+    return browser.strip()
+
+
+def resolve_browser():
+    """(browser, why). browser is an app name on macOS and a command
+    elsewhere; None means the platform default (on macOS the system default
+    browser, on WSL Windows Chrome)."""
+    if os.environ.get("LOUPE_BROWSER"):
+        return os.environ["LOUPE_BROWSER"], "LOUPE_BROWSER"
+    configured = configured_browser()
+    if configured:
+        return configured, CONFIG_FILE
+    if MAC:
+        for name in MAC_BROWSERS:
+            for folder in ("/Applications", os.path.expanduser("~/Applications")):
+                app = os.path.join(folder, name + ".app")
+                if os.path.isdir(app):
+                    return name, "%s is installed" % app
+        return None, "neither %s is installed" % " nor ".join(MAC_BROWSERS)
+    return None, "no LOUPE_BROWSER or config browser set"
+
+
+CHROME_PATHS = (
+    "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe",
+    "/mnt/c/Program Files (x86)/Google/Chrome/Application/chrome.exe",
+)
+
+
+def find_chrome():
+    for candidate in CHROME_PATHS:
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    for pattern in ("/mnt/c/Users/*/AppData/Local/Google/Chrome/Application/chrome.exe",):
+        for candidate in sorted(glob.glob(pattern)):
+            if os.access(candidate, os.X_OK):
+                return candidate
+    for name in ("chrome.exe", "google-chrome", "google-chrome-stable", "chromium"):
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
+
+
+def file_url(path):
+    """A URL the browser can open, including from the Windows side of WSL."""
+    path = os.path.abspath(path)
+    if shutil.which("wslpath"):
+        try:
+            win = subprocess.run(["wslpath", "-w", path], check=True,
+                                 capture_output=True, text=True).stdout.strip()
+            if win:
+                return "file:" + urllib.parse.quote(win.replace("\\", "/"), safe="/:")
+        except (subprocess.CalledProcessError, OSError):
+            pass
+    return "file://" + urllib.parse.quote(path, safe="/:")
+
+
+def windows_env(name):
+    """A Windows environment variable, read through cmd.exe from WSL, or ""."""
+    if not shutil.which("cmd.exe"):
+        return ""
+    try:
+        # cwd on the Windows side, or cmd.exe warns about a UNC working directory.
+        value = subprocess.run(["cmd.exe", "/c", "echo", "%" + name + "%"], cwd="/mnt/c",
+                               stdin=subprocess.DEVNULL, check=True, capture_output=True,
+                               text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return "" if "%" in value else value
+
+
+# On WSL, when the dedicated debug Chrome is running, open pages there so
+# agents can see them. A bare chrome.exe call always lands in the everyday
+# profile; passing that instance's --user-data-dir hands the URL to the
+# running debug instance instead. Its folder is LOUPE_PROFILE_DIR, else
+# %USERPROFILE%\ChromeDebug. Detected by asking the debug Chrome itself for
+# its pages (debug_targets); failing that, by a listener on its debug port via
+# Windows-side netstat (WSL cannot see Windows loopback), tried twice since
+# cmd.exe starts slowly under memory pressure. stdin is /dev/null so cmd.exe
+# cannot eat a caller's input. Landing in the everyday profile is said on
+# stderr, never silent.
+PROFILE_DIR = os.environ.get("LOUPE_PROFILE_DIR", "")
+
+
+def debug_profile_dir():
+    if PROFILE_DIR:
+        return PROFILE_DIR
+    home = windows_env("USERPROFILE")
+    return home + "\\ChromeDebug" if home else ""
+
+
+def debug_profile_args():
+    if not (shutil.which("cmd.exe") or shutil.which("curl.exe")):
+        return []  # not WSL or Windows: the Windows profile path means nothing here
+    folder = debug_profile_dir()
+    if not folder:
+        return []
+    args = ["--user-data-dir=" + folder]
+    if debug_targets() is not None:
+        return args
+    if not shutil.which("cmd.exe"):
+        return []
+    failure = None
+    for timeout in (5, 10):
+        try:
+            out = subprocess.run(["cmd.exe", "/c", "netstat -ano -p TCP"],
+                                 stdin=subprocess.DEVNULL, capture_output=True,
+                                 text=True, timeout=timeout, cwd="/mnt/c").stdout
+        except (OSError, subprocess.SubprocessError) as e:
+            failure = e
+            continue
+        needle = "127.0.0.1:%s " % DEBUG_PORT
+        if any(needle in line and "LISTENING" in line for line in out.splitlines()):
+            return args
+        print("loupe: warning: the debug Chrome is not listening on port %s, so this "
+              "page opens outside the debug profile, in the everyday Chrome."
+              % DEBUG_PORT, file=sys.stderr)
+        return []
+    print("loupe: warning: could not tell whether the debug Chrome is running (DevTools "
+          "on port %s unreachable, netstat probe failed twice: %s), so this page opens "
+          "outside the debug profile, in the everyday Chrome."
+          % (DEBUG_PORT, type(failure).__name__), file=sys.stderr)
+    return []
+
+
+def _decoded(body):
+    try:
+        return json.loads(body)
+    except ValueError:
+        return body
+
+
+def devtools(path, ok=lambda value: value is not None):
+    """GET a DevTools HTTP endpoint on the debug port: its JSON (or its text
+    when it is not JSON) when `ok` accepts it, else None. Direct first; on
+    WSL, failing that, through Windows' own curl.exe, since the port listens
+    on Windows loopback only and something else may answer on WSL's own."""
+    url = "http://127.0.0.1:%s%s" % (DEBUG_PORT, path)
+    direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        # Exception, not OSError: a non-HTTP listener on the port raises
+        # http.client errors that are not OSError subclasses.
+        with direct.open(url, timeout=0.5) as resp:
+            value = _decoded(resp.read().decode("utf-8"))
+        if ok(value):
+            return value
+    except Exception:
+        pass
+    curl = shutil.which("curl.exe")
+    if not curl:
+        return None
+    try:
+        body = subprocess.run([curl, "-s", "-m", "2", url], stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=3, cwd="/mnt/c").stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    value = _decoded(body) if body else None
+    return value if ok(value) else None
+
+
+def debug_targets():
+    """The debug browser's tabs, or None when it cannot be reached."""
+    return devtools("/json/list", lambda value: isinstance(value, list))
+
+
+def url_key(url):
+    """A file URL reduced to what names the file: no #loupe marker, no query."""
+    parts = urllib.parse.urlsplit(url)
+    return (parts.scheme.lower(), parts.netloc.lower(), urllib.parse.unquote(parts.path))
+
+
+def find_tab(targets, path):
+    """The debug browser's tab showing this page, or None."""
+    want = url_key(file_url(path))
+    return next((t for t in targets if isinstance(t, dict) and t.get("type") == "page"
+                 and url_key(t.get("url", "")) == want), None)
+
+
+def tab_is_open(targets, path):
+    return find_tab(targets, path) is not None
+
+
+def activate(tab):
+    """Bring a debug browser tab forward; best effort."""
+    if tab.get("id"):
+        devtools("/json/activate/" + urllib.parse.quote(str(tab["id"]), safe=""))
+
+
+def wait_for_tab(path, tries=8):
+    """After an open, whether the tab shows up in the debug browser, so the
+    next --open knows its tabs can be checked there."""
+    for _ in range(tries):
+        targets = debug_targets()
+        if targets is None:
+            return False
+        if tab_is_open(targets, path):
+            return True
+        time.sleep(0.25)
+    return False
+
+
+def open_in_browser(path):
+    """Open the page as a marked tab for the extension to group.
+
+    Returns (opener, profile): profile is "debug" when the tab went to the
+    debug browser, whose tabs debug_targets can see, else "default". opener
+    is None when nothing could open it.
+    """
+    url = file_url(path) + LOUPE_MARKER
+    quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    browser, _ = resolve_browser()
+
+    if MAC:
+        if browser:
+            try:
+                subprocess.run(["open", "-a", browser, url], check=True, timeout=15, **quiet)
+                return browser, "debug" if wait_for_tab(path) else "default"
+            except (OSError, subprocess.SubprocessError):
+                warn("could not open %s; using the system default browser" % browser)
+        try:
+            subprocess.run(["open", url], check=True, timeout=15, **quiet)
+            return "open", "debug" if wait_for_tab(path) else "default"
+        except (OSError, subprocess.SubprocessError):
+            return None, None
+
+    chrome = browser or find_chrome()
+    if chrome:
+        profile_args = debug_profile_args()
+        try:
+            subprocess.Popen([chrome] + profile_args + [url],
+                             start_new_session=True, **quiet)
+            return chrome, "debug" if profile_args else "default"
+        except OSError:
+            pass
+
+    # No Chrome: fall back to the default handler, which will land as a tab.
+    for cmd in ("wslview", "xdg-open", "open"):
+        if shutil.which(cmd):
+            try:
+                subprocess.run([cmd, path], check=True, **quiet)
+                print("loupe: Chrome not found, opened with %s (likely a tab)" % cmd,
+                      file=sys.stderr)
+                return cmd, "default"
+            except subprocess.CalledProcessError:
+                continue
+    return None, None
+
+
+def default_extension_home():
+    """Where the browser loads the extension from.
+
+    On WSL, %LOCALAPPDATA%\\loupe\\extension: a copy on the Windows disk
+    rather than a \\\\wsl.localhost path, because the browser reads an
+    unpacked extension at every start, and a path into WSL is only there
+    while the distro is running. Elsewhere, extension/ under LOUPE_HOME.
+    """
+    if not WSL:
+        return os.path.join(LOUPE_HOME, "extension")
+    win = windows_env("LOCALAPPDATA")
+    if not win:
+        return None
+    try:
+        local = subprocess.run(["wslpath", "-u", win], check=True,
+                               capture_output=True, text=True).stdout.strip()
+    except (subprocess.CalledProcessError, OSError):
+        return None
+    return os.path.join(local, "loupe", "extension") if local else None
+
+
+def install_extension(dest=None):
+    """Copy the tab group extension to where the browser can load it. Loading
+    it is the user's step: this never drives their browser."""
+    dest = dest or default_extension_home()
+    if not dest:
+        sys.exit("loupe: cannot find %LOCALAPPDATA%; pass a destination: "
+                 "--install-extension PATH")
+    os.makedirs(dest, exist_ok=True)
+    for name in sorted(os.listdir(EXTENSION_DIR)):
+        shutil.copy2(os.path.join(EXTENSION_DIR, name), os.path.join(dest, name))
+    shown = dest
+    if shutil.which("wslpath"):
+        try:
+            shown = subprocess.run(["wslpath", "-w", dest], check=True,
+                                   capture_output=True, text=True).stdout.strip() or dest
+        except (subprocess.CalledProcessError, OSError):
+            pass
+    page = "edge://extensions" if MAC else "chrome://extensions"
+    print(shown)
+    print("loupe: extension copied. First time: open %s, turn on Developer mode, "
+          "Load unpacked, pick the folder above, then in its Details turn on Allow "
+          "access to file URLs. After an update: press its reload icon." % page)
+
+
+def which_browser():
+    browser, why = resolve_browser()
+    if browser is None and not MAC:
+        browser = find_chrome()
+    print("browser: %s (%s)" % (browser or "the system default", why))
+    reachable = debug_targets() is not None
+    print("debug port: %s, %s" % (DEBUG_PORT, "answering" if reachable else "not answering"))
+
+
+def order_problems_either_way(sections):
+    """Dated sections may run oldest first or newest first, as long as they
+    keep to one direction: the oldest-first problems, or none when the
+    sections are in clean newest-first order."""
+    problems = order_problems(sections)
+    if problems and not order_problems(list(reversed(sections))):
+        return []
+    return problems
+
+
+def main():
+    args = list(sys.argv[1:])
+
+    if "--install-extension" in args:
+        i = args.index("--install-extension")
+        rest = args[i + 1:]
+        install_extension(rest[0] if rest and not rest[0].startswith("--") else None)
+        return
+
+    if "--which-browser" in args:
+        which_browser()
+        return
+
+    if "--extract" in args:
+        i = args.index("--extract")
+        if i + 1 >= len(args):
+            sys.exit("loupe: --extract needs a page path")
+        with open(args[i + 1], encoding="utf-8") as fh:
+            sys.stdout.write(extract.page_to_markdown(fh.read()))
+        return
+
+    # Opening a browser is opt-in: never launch a window the user did not ask
+    # for. --force-open is the escape hatch for a window they closed behind us.
+    force_open = "--force-open" in args
+    do_open = "--open" in args or force_open
+    force = "--force" in args
+    args = [a for a in args if a not in ("--open", "--no-open", "--force-open", "--force")]
+
+    channel = out = notes = None
+    for flag in ("--channel", "--out", "--from"):
+        if flag in args:
+            i = args.index(flag)
+            if i + 1 >= len(args):
+                sys.exit("loupe: %s needs a value" % flag)
+            value = args[i + 1]
+            if flag == "--channel":
+                channel = value
+            elif flag == "--from":
+                notes = value
+            else:
+                out = value
+            args = args[:i] + args[i + 2:]
+
+    src = args[0] if args else "-"
+    if notes is None and src.lower().endswith((".md", ".markdown")):
+        notes = src
+
+    if channel is not None and (os.path.sep in channel or channel in ("", ".", "..")):
+        sys.exit("loupe: --channel must be a plain name, not a path")
+
+    if notes is not None:
+        try:
+            with open(notes, encoding="utf-8") as fh:
+                notes_md = fh.read()
+        except OSError as e:
+            sys.exit("loupe: cannot read %s: %s" % (notes, e.strerror or e))
+        # A section added in the wrong place renders in the wrong place, so
+        # say so here rather than on the page. build_notes warns of its own
+        # parse problems; this parse stays quiet so they are not said twice.
+        with contextlib.redirect_stderr(io.StringIO()):
+            problems = order_problems_either_way(parse_notes(notes_md)[2])
+        if problems:
+            msg = ("dated sections in %s are out of order:\n  %s\nMove whole dated sections "
+                   "so they run in one direction, oldest first, newest last (or newest "
+                   "first throughout), then re-render." % (notes, "\n  ".join(problems)))
+            if not force:
+                sys.exit("loupe: %s Page not written." % msg)
+            warn(msg + " Rendered anyway (--force).")
+        # One Markdown file is one page, so one tab, unless told otherwise.
+        channel = channel or md_channel(notes)
+        base = os.path.dirname(os.path.abspath(notes))
+    else:
+        try:
+            raw = sys.stdin.read() if src == "-" else open(src, encoding="utf-8").read()
+        except OSError as e:
+            sys.exit("loupe: cannot read %s: %s" % (src, e.strerror or e))
+
+        try:
+            payload = json.loads(raw)
+        except json.JSONDecodeError as e:
+            sys.exit("loupe: payload is not valid JSON: %s" % e)
+
+        if isinstance(payload, list):
+            payload = {"blocks": payload}
+        if not isinstance(payload, dict):
+            sys.exit("loupe: payload must be a JSON object or a list of blocks")
+        channel = channel or default_channel()
+        base = os.getcwd() if src == "-" else os.path.dirname(os.path.abspath(src))
+
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    page_path, ver_path, state_path = channel_paths(channel)
+    label = "channel '%s'" % channel
+    if out is not None:
+        page_path, ver_path, state_path = out_paths(out)
+        os.makedirs(os.path.dirname(ver_path), exist_ok=True)
+        label = page_path
+
+    # The page loads its marker and its assets by paths relative to itself.
+    here = os.path.dirname(page_path)
+    ver_url = os.path.relpath(ver_path, here).replace(os.sep, "/")
+    folder = assets_folder(ver_path)
+    assets = Assets(base, folder, os.path.relpath(folder, here).replace(os.sep, "/") + "/")
+    if notes is not None:
+        name = os.path.splitext(os.path.basename(notes))[0]
+        page, version = build_notes(notes_md, name=name, ver_url=ver_url, poll_ms=POLL_MS,
+                                    assets=assets)
+    else:
+        page, version = build(payload, ver_url=ver_url, poll_ms=POLL_MS, assets=assets)
+    assets.prune()
+
+    existed = os.path.exists(page_path)
+    with open(page_path, "w", encoding="utf-8") as fh:
+        fh.write(page)
+    # Written after the page, so a poller can never see a version the page
+    # itself has not been rewritten to yet.
+    with open(ver_path, "w", encoding="utf-8") as fh:
+        fh.write("loupeVersion(%s);\n" % json.dumps(version))
+
+    state = read_state(state_path)
+    believed_open = bool(state.get("window_open")) and existed
+
+    print(page_path)
+
+    if not do_open:
+        if believed_open:
+            print("loupe: updated in place; the open tab refreshes within ~2s")
+        else:
+            # Say the flag out loud. A long-running session can be acting on
+            # cached instructions that predate --open, and this line is what
+            # lets it correct itself instead of reporting a page as shown when
+            # nothing was ever displayed.
+            print("loupe: written, not opened. Pass --open when the user asks to see it.")
+        return
+
+    if not force_open:
+        # Only the debug browser can be asked for its tabs. A tab opened
+        # elsewhere is invisible to it, so asking would reopen a tab that is
+        # still there, and the state is trusted as is. State files that do
+        # not record the profile count as debug. Each skip says why on
+        # stdout, so a piped command that drops stderr still shows it.
+        if believed_open and state.get("profile", "debug") != "debug":
+            print("loupe: tab already open for %s, opened outside the debug browser, not "
+                  "checked. Use --force-open if it was closed." % label)
+            return
+        targets = debug_targets()
+        tab = find_tab(targets, page_path) if targets is not None else None
+        if tab is not None:
+            activate(tab)
+            print("loupe: tab already open for %s (found in the debug browser on port %s); "
+                  "brought it forward, it refreshes itself." % (label, DEBUG_PORT))
+            if not believed_open:
+                write_state(state_path, {"window_open": True, "version": version,
+                                         "profile": "debug",
+                                         "opened": time.strftime("%Y-%m-%d %H:%M:%S")})
+            return
+        if believed_open and targets is None:
+            print("loupe: tab already open for %s, not checked: cannot reach the debug "
+                  "browser on port %s; trusting the saved tab state. Use --force-open "
+                  "if it was closed." % (label, DEBUG_PORT))
+            return
+        if believed_open:
+            print("loupe: the tab for %s was closed; reopening" % label)
+
+    opener, profile = open_in_browser(page_path)
+    if opener is None:
+        print("loupe: no browser opener found; open the file above manually", file=sys.stderr)
+        return
+    print("loupe: opened in %s" % opener)
+    write_state(state_path, {"window_open": True, "version": version, "profile": profile,
+                             "opened": time.strftime("%Y-%m-%d %H:%M:%S")})
+    prune()
+
+
+if __name__ == "__main__":
+    main()
