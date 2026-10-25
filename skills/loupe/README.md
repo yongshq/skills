@@ -63,7 +63,7 @@ whether the debug port answers.
   inline. Local images and videos are copied into `<page>.assets/` beside it
   (only by extension: png jpg jpeg gif webp avif svg mp4 webm mov), again only
   when they change; anything else is never copied. Pages untouched for 14 days
-  are pruned.
+  are pruned on every render. Web images are shown as links, never loaded.
 - **Hot reload.** Each render writes a `<page>.ver.js` marker after the page;
   an open tab loads it as a script every 1.5 s and reloads on a new version,
   unless a draft box has been edited, in which case it offers the reload.

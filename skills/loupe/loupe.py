@@ -325,7 +325,7 @@ __BLOCKS__
 __FOOTER__
 </div>
 <script>
-var LOUPE = { version: "__VERSION__", verUrl: "__VERURL__", pollMs: __POLLMS__ };
+var LOUPE = { version: "__VERSION__", verUrl: __VERURL__, pollMs: __POLLMS__ };
 (function () {
   function fit(ta) {
     ta.style.height = 'auto';
@@ -735,14 +735,17 @@ class Assets:
         kind = markdown.media_kind(clean)
         if not kind:
             return {"note": "Not an image or video, so not copied"}
-        path = os.path.join(self.base, os.path.expanduser(clean))
+        # The limit holds for the file, not the name in the link: a link
+        # through a symlink is judged by what it points at.
         try:
+            path = os.path.realpath(os.path.join(self.base, os.path.expanduser(clean)))
             st = os.stat(path)
-        except OSError:
+        except (OSError, ValueError):
             return None
         if not os.path.isfile(path):
             return None
-        path = os.path.abspath(path)
+        if markdown.media_kind(path) != kind:
+            return {"note": "Not an image or video, so not copied"}
         name = "%s-%s" % (hashlib.sha1(path.encode("utf-8")).hexdigest()[:8],
                           re.sub(r"[^\w.-]+", "_", os.path.basename(path)))
         copy = os.path.join(self.folder, name)
@@ -1288,6 +1291,7 @@ ACTION_CSS = """
     .state, .gate, .ns-extra { padding-left: 12px; padding-right: 12px; }
     .ns { padding-right: 12px; padding-left: 9px; grid-template-columns: 18px minmax(0, 1fr); }
     .ns-body { grid-column: 2; }
+    .ns-pill { justify-self: start; }
   }
 """
 
@@ -1540,7 +1544,7 @@ def finish(title, head, rendered, footer, extra_css, extra_js, ver_url, poll_ms)
     # flickering through a pointless reload.
     version = hashlib.sha1(page.encode("utf-8")).hexdigest()[:16]
     page = (page.replace("__VERSION__", version)
-                .replace("__VERURL__", ver_url)
+                .replace("__VERURL__", json.dumps(ver_url).replace("<", "\\u003c"))
                 .replace("__POLLMS__", str(int(poll_ms))))
     return page, version
 
@@ -2897,11 +2901,13 @@ def main():
         os.makedirs(os.path.dirname(ver_path), exist_ok=True)
         label = page_path
 
-    # The page loads its marker and its assets by paths relative to itself.
+    # The page loads its marker and its assets by paths relative to itself,
+    # quoted as URLs: a # or ? in a folder name would otherwise cut them.
     here = os.path.dirname(page_path)
-    ver_url = os.path.relpath(ver_path, here).replace(os.sep, "/")
+    ver_url = urllib.parse.quote(os.path.relpath(ver_path, here).replace(os.sep, "/"))
     folder = assets_folder(ver_path)
-    assets = Assets(base, folder, os.path.relpath(folder, here).replace(os.sep, "/") + "/")
+    assets = Assets(base, folder,
+                    urllib.parse.quote(os.path.relpath(folder, here).replace(os.sep, "/")) + "/")
     if notes is not None:
         name = os.path.splitext(os.path.basename(notes))[0]
         page, version = build_notes(notes_md, name=name, ver_url=ver_url, poll_ms=POLL_MS,
@@ -2917,6 +2923,7 @@ def main():
     # itself has not been rewritten to yet.
     with open(ver_path, "w", encoding="utf-8") as fh:
         fh.write("loupeVersion(%s);\n" % json.dumps(version))
+    prune()
 
     state = read_state(state_path)
     believed_open = bool(state.get("window_open")) and existed
@@ -2970,7 +2977,6 @@ def main():
     print("loupe: opened in %s" % opener)
     write_state(state_path, {"window_open": True, "version": version, "profile": profile,
                              "opened": time.strftime("%Y-%m-%d %H:%M:%S")})
-    prune()
 
 
 if __name__ == "__main__":

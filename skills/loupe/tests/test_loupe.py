@@ -25,6 +25,7 @@ import struct
 import tempfile
 import threading
 import unittest
+import urllib.parse
 import zlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -533,6 +534,10 @@ class GateLinks(unittest.TestCase):
                       narrow)
         self.assertIn(".card.is-gated .card-head .meta { display: none; }", narrow)
 
+    def test_a_narrow_step_keeps_its_pill_a_tag_not_a_bar(self):
+        narrow = loupe.ACTION_CSS.split("@media (max-width: 600px)", 1)[1]
+        self.assertIn(".ns-pill { justify-self: start; }", narrow)
+
     def test_send_target_picks_the_earliest_of_equal_length_labels(self):
         # set order changes with the hash seed; the pick must not
         script = ("import sys; sys.path.insert(0, %r); import loupe; "
@@ -955,6 +960,46 @@ class Cli(unittest.TestCase):
         with open(os.path.join(self.dir, "loupe", ".loupe", "2026-09-29-abc-1042.ver.js")) as fh:
             self.assertEqual(fh.read(), 'loupeVersion("%s");\n' % version)
         self.assertEqual(len(sections(page)), 6)
+
+    def test_a_hash_or_query_in_the_out_path_is_quoted_in_the_page(self):
+        png(os.path.join(self.dir, "shot.png"), 2, 2)
+        with open(self.notes, "a", encoding="utf-8") as fh:
+            fh.write("\n![s](shot.png)\n")
+        out = os.path.join(self.dir, "o#1", "page#2?x.html")
+        os.makedirs(os.path.dirname(out))
+        res = self.run_loupe(self.notes, "--out", out, "--force")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        with open(out, encoding="utf-8") as fh:
+            page = fh.read()
+        self.assertIn('verUrl: ".loupe/page%232%3Fx.ver.js"', page)
+        src = re.search(r'src="(\.loupe/page%232%3Fx\.assets/[^"?]+)\?v=', page).group(1)
+        self.assertTrue(os.path.isfile(os.path.join(os.path.dirname(out),
+                                                    urllib.parse.unquote(src))))
+
+    def test_a_quote_in_the_channel_cannot_break_the_page_script(self):
+        res = self.run_loupe(self.notes, "--channel", 'a"b<i>', "--force")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        with open(res.stdout.splitlines()[0], encoding="utf-8") as fh:
+            page = fh.read()
+        self.assertIn('verUrl: "a%22b%3Ci%3E.ver.js"', page)
+        self.assertTrue(os.path.isfile(os.path.join(self.dir, "home", "pages", 'a"b<i>.ver.js')))
+
+    def test_every_render_prunes_old_pages_not_only_open(self):
+        pages = os.path.join(self.dir, "home", "pages")
+        os.makedirs(os.path.join(pages, "old.assets"))
+        for name in ("old.html", "old.ver.js", "fresh.html"):
+            with open(os.path.join(pages, name), "w") as fh:
+                fh.write("x")
+        os.utime(os.path.join(pages, "old.html"), (1, 1))
+        res = self.run_loupe(self.notes, "--force")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("written, not opened", res.stdout)
+        left = sorted(os.listdir(pages))
+        self.assertNotIn("old.html", left)
+        self.assertNotIn("old.ver.js", left)
+        self.assertNotIn("old.assets", left)
+        self.assertIn("fresh.html", left)
+        self.assertIn(os.path.basename(res.stdout.splitlines()[0]), left)
 
 
 ORDERED = """# ABC-1 Order
@@ -1914,13 +1959,36 @@ class StatsCompareMedia(unittest.TestCase):
         none.prune()
         self.assertFalse(os.path.exists(self.folder))
 
-    def test_only_web_urls_and_paths_become_media(self):
+    def test_a_symlink_is_judged_by_its_target(self):
+        os.symlink(os.path.join(self.src, "secret.txt"), os.path.join(self.src, "leak.png"))
+        os.symlink(os.path.join(self.src, "shots", "after.png"), os.path.join(self.src, "pic.png"))
+        assets = self.assets()
+        with markdown.media(assets):
+            out = markdown.render("![x](leak.png) ![y](pic.png)")
+        self.assertIn('<span class="media-missing">Not an image or video, so not copied: '
+                      'leak.png</span>', out)
+        self.assertEqual([n.split("-", 1)[1] for n in os.listdir(self.folder)], ["after.png"])
+        self.assertIn('alt="y" width="6" height="5"', out)
+
+    def test_a_nul_in_a_path_is_not_found_not_a_crash(self):
+        with markdown.media(self.assets()):
+            out = markdown.render("![x](a%00.png)")
+        self.assertIn('<span class="media-missing">Image not found: a%00.png</span>', out)
+
+    def test_only_paths_become_media_and_web_images_stay_links(self):
         out = markdown.render("![a](https://example.com/a.png) ![b](data:image/png;base64,xx) "
-                              "![c](javascript:alert(1)) ![d](file:///etc/x.png)")
-        self.assertIn('<img class="media" src="https://example.com/a.png" alt="a">', out)
-        self.assertEqual(out.count("<img"), 1)
+                              "![c](javascript:alert(1)) ![d](file:///etc/x.png) "
+                              "![](http://example.com/v.mp4)")
+        # The page makes no network request: a web image is its alt and URL.
+        self.assertNotIn("<img", out)
+        self.assertNotIn("<video", out)
+        self.assertIn('<span class="media-missing">Web image, not loaded: a '
+                      '<a href="https://example.com/a.png" target="_blank" '
+                      'rel="noopener noreferrer">https://example.com/a.png</a></span>', out)
+        self.assertIn('<span class="media-missing">Web video, not loaded: '
+                      '<a href="http://example.com/v.mp4"', out)
         # Any other scheme leaves only the alt text.
-        self.assertTrue(out.endswith("> b c) d</p>"), out)
+        self.assertIn("</span> b c) d <span", out)
         for scheme in ("data:", "javascript:", "file:"):
             self.assertNotIn(scheme, out)
 

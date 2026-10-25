@@ -171,8 +171,8 @@ disk, so if you need the final wording, ask the user to paste it back.
 Everything is under `~/.loupe` (`LOUPE_HOME` moves it): pages in
 `~/.loupe/pages/<channel>.html`, beside a `.ver.js` version marker, a
 `.state.json` and an `.assets/` folder of copied images and videos. A page not
-rewritten for 14 days is deleted whole. `~/.loupe/config.json` holds the
-browser choice.
+rewritten for 14 days is deleted whole, checked on every render.
+`~/.loupe/config.json` holds the browser choice.
 
 ## Writing the Markdown
 
@@ -201,7 +201,8 @@ paths and `~/` work too). Local images and videos (png, jpg, jpeg, gif, webp,
 avif, svg, mp4, webm, mov) are copied beside the page, so it shows them from
 anywhere; a changed file is copied again and the open tab reloads. Any other
 local file is never copied and shows as a short note; a missing one says so.
-`http` and `https` image URLs are used as they are.
+`http` and `https` images and videos are never loaded: each shows as a link,
+its alt text then the URL, so the page makes no network request.
 
 Links become anchors only for `http`, `https`, `mailto`, `#section`, and paths
 starting `/`, `./` or `../`. Anything else, and any image with another scheme

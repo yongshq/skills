@@ -79,14 +79,21 @@ def media_kind(path):
 
 
 def media_tag(href, alt=""):
-    """An <img> or <video> for a path or web URL as written (not escaped)."""
+    """An <img> or <video> for a path as written (not escaped); a web URL
+    becomes a link, never loaded."""
     esc = lambda value: html.escape(str(value), quote=True)  # noqa: E731
     if _ANY_SCHEME.match(href) and not _WEB.match(href):
         return esc(alt or href)
     kind = media_kind(href)
     if _WEB.match(href):
-        asset = {"src": href}
-    elif _MEDIA[0] is not None:
+        # The page never touches the network, so a web image is a link to
+        # it: the alt text, then the URL.
+        return '<span class="media-missing">%s, not loaded: %s%s</span>' % (
+            {"image": "Web image", "video": "Web video"}.get(kind, "Web link"),
+            '%s ' % esc(alt) if alt else "",
+            '<a href="%s" target="_blank" rel="noopener noreferrer">%s</a>' % (
+                esc(href), esc(href)))
+    if _MEDIA[0] is not None:
         asset = _MEDIA[0](href)
     else:
         asset = {"src": href} if kind else {"note": "Not an image or video"}
