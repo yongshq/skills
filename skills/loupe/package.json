@@ -1,0 +1,19 @@
+{
+  "name": "loupe",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Render a markdown work log as a consistent HTML page with a live-refreshing browser tab.",
+  "type": "module",
+  "bin": {
+    "loupe": "bin/loupe"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.js\""
+  },
+  "dependencies": {
+    "marked": "18.0.14"
+  }
+}

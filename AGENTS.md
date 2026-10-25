@@ -12,3 +12,8 @@ apply the relevant method file when its trigger matches. Currently available:
   apply the feasibility-review method: honest verdict, prioritized caveats/risks,
   implementation suggestions, always-on alternatives, and a decisive
   recommendation (their idea or one of the alternatives). Grill, don't cheerlead.
+- **loupe** (`skills/loupe/loupe.md`): when the user says "loupe it" or wants
+  the current work shown as a page, keep the work's markdown file up to date and
+  run `skills/loupe/bin/loupe render <file.md>`. It renders one consistent HTML
+  page with a timeline rail and refreshes the already-open tab on re-render.
+  Never hand-write the HTML.
