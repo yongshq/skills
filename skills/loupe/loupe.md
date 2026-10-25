@@ -135,11 +135,17 @@ What it prints tells you what happened:
   `LOUPE_PORT` to a free port).
 
 Then tell the user, in one line, what changed and the page URL. Other commands:
-`loupe list` (pages, their source files, open tabs), `loupe stop` (stop the
-local page server). Flags for `render`: `--no-open` never opens a browser tab
+`loupe list` (pages, their source files, open tabs, and the browser pages open
+in), `loupe stop` (stop the local page server). Flags for `render`: `--no-open` never opens a browser tab
 (use it when a browser must not be opened); `--open` always opens one, even
 when a tab is already showing the page or the local file was opened before
 (use it when the user closed the tab and wants it back).
+
+Pages open in Microsoft Edge Dev on macOS when it is installed, else Microsoft
+Edge, else the system default browser; on other systems, the system default.
+To pick another, set `LOUPE_BROWSER`, or put `{"browser": "<app or command>"}`
+in `~/.loupe/config.json` (the environment variable wins). `loupe list` shows
+which browser will be used and why.
 
 ## Do not
 

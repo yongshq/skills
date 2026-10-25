@@ -33,7 +33,7 @@ extensions and renderer overrides on top. `node_modules/` is gitignored.
 bin/loupe render <file.md> [--no-open]   # render, then refresh the open tab or open one
 bin/loupe render <file.md> --open        # same, but always open a tab too
 bin/loupe serve [--port <n>]             # run the page server in the foreground
-bin/loupe list                           # pages, source files, open tab counts
+bin/loupe list                           # pages, source files, open tab counts, browser
 bin/loupe stop                           # stop the page server
 ```
 
@@ -42,8 +42,22 @@ Environment:
 | Variable | Default | Meaning |
 |----------|---------|---------|
 | `LOUPE_PORT` | `47800` | Port of the local page server (127.0.0.1 only). |
-| `LOUPE_BROWSER` | `Microsoft Edge` on macOS | App to open pages with (`open -a`). On other systems, a command; falls back to `xdg-open`. |
-| `LOUPE_HOME` | `~/.loupe` | Where pages and server state live. |
+| `LOUPE_BROWSER` | see below | App to open pages with (`open -a`). On other systems, a command; falls back to `xdg-open`. |
+| `LOUPE_HOME` | `~/.loupe` | Where pages, server state, and `config.json` live. |
+
+Browser choice, first match wins:
+
+1. `LOUPE_BROWSER`.
+2. `"browser"` in `$LOUPE_HOME/config.json`, for example
+   `{"browser": "Microsoft Edge Dev"}`. A file that is not valid JSON is
+   warned about and ignored.
+3. On macOS, `Microsoft Edge Dev` when `Microsoft Edge Dev.app` is in
+   `/Applications` or `~/Applications`, else `Microsoft Edge` when that is
+   installed, else the system default (`open <url>`). Elsewhere, the system
+   default.
+
+`loupe list` prints the browser that will be used and which of these chose it.
+If opening in the chosen app fails, the page opens in the system default.
 
 ## How it works
 

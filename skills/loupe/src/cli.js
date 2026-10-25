@@ -4,7 +4,7 @@ import { readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { connect } from 'node:net';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { systemOpener } from './open.js';
+import { resolveBrowser, systemOpener } from './open.js';
 import { configuredPort, loupeHome, pageDir, serverFile } from './paths.js';
 import { renderFile } from './render.js';
 import { createLoupeServer, listPages } from './server.js';
@@ -18,10 +18,11 @@ const USAGE = `usage:
                                        render, then refresh the open tab or open one;
                                        --no-open never opens a tab, --open always does
   loupe serve [--port <n>]             run the page server in the foreground
-  loupe list                           rendered pages and their open tabs
+  loupe list                           rendered pages, their open tabs, and the browser
   loupe stop                           stop the page server
 
-env: LOUPE_PORT (default 47800), LOUPE_BROWSER, LOUPE_HOME (default ~/.loupe)`;
+env: LOUPE_PORT (default 47800), LOUPE_BROWSER, LOUPE_HOME (default ~/.loupe)
+config: LOUPE_HOME/config.json, {"browser": "<app or command>"}`;
 
 function readJson(file) {
   try {
@@ -188,10 +189,16 @@ async function serve(home, port) {
   return new Promise(() => {});
 }
 
-async function list(home) {
+// One line naming the browser pages open in, and where that choice came from.
+export function describeBrowser({ browser, source, reason }) {
+  return `browser: ${browser ?? 'system default'} (${source}: ${reason})`;
+}
+
+async function list(home, env) {
   const pages = listPages(home);
   const status = await runningServer(home);
   console.log(status ? `server: http://127.0.0.1:${status.port}/ (pid ${status.pid})` : 'server: not running');
+  console.log(describeBrowser(resolveBrowser({ env })));
   if (pages.length === 0) {
     console.log('no pages rendered yet');
     return 0;
@@ -251,7 +258,7 @@ export async function main(argv, { env = process.env, opener = systemOpener({ en
     const port = i >= 0 ? Number.parseInt(rest[i + 1], 10) : configuredPort(env);
     return serve(home, port);
   }
-  if (command === 'list') return list(home);
+  if (command === 'list') return list(home, env);
   if (command === 'stop') return stop(home);
   console.error(USAGE);
   return command === 'help' || command === '--help' ? 0 : 1;
