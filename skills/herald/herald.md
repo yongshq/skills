@@ -96,7 +96,8 @@ page, exactly as ever, and also refreshes that file's page in every booklet
 that holds it, and its row on each contents page, so an open booklet tab stays
 current and keeps its way back; it never adds a file to a booklet or drops one.
 When no tab shows the lone page but a booklet tab shows that file's page,
-`--open` brings that tab forward instead of opening a second one.
+`--open` brings that tab forward instead of opening a second one; a render
+that names its own page with `--out` or `--channel` opens that page instead.
 Herald keeps which files each booklet holds under `~/.herald`, never beside the
 files. A folder's file that is not UTF-8 is skipped with a note; a file named
 outright that is not UTF-8 is refused. One file on its own is never a booklet.

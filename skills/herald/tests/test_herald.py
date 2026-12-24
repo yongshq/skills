@@ -1376,6 +1376,15 @@ class Booklet(unittest.TestCase):
         self.assertEqual(summary("# T\n\n<i>Use</i> `<b>` for bold.\n"), "Use <b> for bold.")
         # A line that is only inline tags says nothing: the next one does.
         self.assertEqual(summary("# T\n\n<br>\n\nReal text.\n"), "Real text.")
+        self.assertEqual(summary("# T\n\n<kbd>Ctrl</kbd>+<kbd>C</kbd> copies.\n"), "Ctrl+C copies.")
+        self.assertEqual(summary("# T\n\n<A HREF=\"x\">Link</A> then <EM>words</EM>\n"),
+                         "Link then words")
+        self.assertEqual(summary("# T\n\n<video src=\"a.mp4\"></video>\n\nReal text.\n"),
+                         "Real text.")
+        # A word in angle brackets that is no HTML tag is prose, kept as written.
+        for prose in ("Press <Enter> to continue, use HashMap<String> here.",
+                      "Returns Option<Vec<u8>> on success."):
+            self.assertEqual(summary("# T\n\n%s\n" % prose), prose)
         rows = self.contents_rows(self.read(self.run_herald(
             self.path("week.md"), self.write_get("inline.md", "# Inline\n\n<b>Status:</b> shipped "
                                                  "today.\n")).stdout.splitlines()[0]))
@@ -1868,6 +1877,30 @@ class DebugPortCheck(unittest.TestCase):
         # No tab shows the lone page, so its state does not say one does.
         state = herald.channel_paths(herald.md_channel(self.notes))[2]
         self.assertFalse(herald.read_state(state).get("window_open"))
+
+    def test_a_lone_open_naming_its_page_opens_that_page(self):
+        other = os.path.join(self.dir, "other.md")
+        with open(other, "w", encoding="utf-8") as fh:
+            fh.write("# Other\n")
+        contents = self.open_booklet(self.notes, other).splitlines()[0]
+        book = os.path.basename(contents)[:-len(".html")]
+        member = os.path.join(herald.CACHE_DIR, herald.member_channel(book, self.notes) + ".html")
+        self.server.targets[0]["url"] = herald.file_url(member) + "#herald"
+        target = os.path.join(self.dir, "x.html")
+        for named, page in ((["--out", target], target),
+                            (["--channel", "mine"], os.path.join(herald.CACHE_DIR, "mine.html"))):
+            opened = len(self.opened)
+            sys.argv = ["herald.py", self.notes] + named + ["--open"]
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                herald.main()
+            self.assertIn("opened in", out.getvalue(), named)
+            self.assertNotIn("as its page in booklet", out.getvalue(), named)
+            self.assertEqual(len(self.opened), opened + 1, named)
+            self.assertEqual(os.path.realpath(self.opened[-1]), os.path.realpath(page), named)
+            # Its booklet page still follows the file.
+            self.assertIn("also refreshed its page in booklet '%s'" % book, out.getvalue(), named)
+        self.assertEqual(self.server.activated, [])
 
     def test_a_lone_open_does_not_take_a_booklet_tab_on_another_file(self):
         other = os.path.join(self.dir, "other.md")

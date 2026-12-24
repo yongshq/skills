@@ -82,7 +82,8 @@ whether the debug port answers.
   that holds it (recorded in `book-<name>-<hash>.book.json` under
   `~/.herald/pages`, never beside the sources). `--open` counts a tab on any of
   the booklet's pages (matched by the files it records) as its tab, and a lone
-  `--open` of a file counts a booklet tab on that file's page as its tab. A
+  `--open` of a file counts a booklet tab on that file's page as its tab
+  (not with `--out` or `--channel`: a named page opens itself). A
   booklet's pages are pruned with its contents page, never before it. A folder's non-UTF-8 file is skipped with a
   note. One file is never a booklet.
 - **Hot reload.** Each render writes a `<page>.ver.js` marker after the page;

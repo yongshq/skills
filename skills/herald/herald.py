@@ -2427,7 +2427,13 @@ BLOCK_TAGS = (
     "optgroup|option|p|param|pre|script|search|section|style|summary|table|tbody|td|"
     "textarea|tfoot|th|thead|title|tr|track|ul")
 HTML_LINE = re.compile(r"<!--|</[A-Za-z]|<(?:%s)(?:\s|/?>|$)" % BLOCK_TAGS, re.IGNORECASE)
-INLINE_TAG = re.compile(r"<!--.*?-->|</?[A-Za-z][A-Za-z0-9-]*(?:\s[^<>]*)?/?>")
+# Only HTML's own inline tags go: "Press <Enter>" or "HashMap<String>" is
+# prose, shown as written on the file's own page, so it stays.
+INLINE_TAGS = (
+    "a|abbr|acronym|audio|b|bdi|bdo|big|br|button|canvas|cite|code|data|del|dfn|em|embed|"
+    "font|i|img|input|ins|kbd|label|mark|meter|object|picture|progress|q|rp|rt|ruby|s|samp|"
+    "select|small|source|span|strike|strong|sub|sup|svg|time|tt|u|var|video|wbr")
+INLINE_TAG = re.compile(r"<!--.*?-->|</?(?:%s)(?:\s[^<>]*)?/?>" % INLINE_TAGS, re.IGNORECASE)
 # A member page's channel is its booklet's, this, then the file's own name and
 # hash: each booklet has its own copy of each file's page.
 MEMBER_SEP = "--"
@@ -3124,6 +3130,7 @@ def main():
 
     if channel is not None and (os.path.sep in channel or channel in ("", ".", "..")):
         sys.exit("herald: --channel must be a plain name, not a path")
+    named = channel is not None or out is not None
 
     # Several files, or a folder: a booklet. One file stays one page.
     if len(args) > 1 or (args and os.path.isdir(args[0])):
@@ -3194,8 +3201,11 @@ def main():
     # on the contents page follow, so a booklet tab never goes stale.
     books = refresh_booklets(notes, notes_md) if notes is not None else []
     prune()
+    # A render that names its own page (--out, --channel) opens that page; only
+    # a plain one lets a booklet tab on the file's page stand in for it.
     show(page_path, state_path, version, existed, label, do_open, force_open,
-         elsewhere=[(channel_paths(member_channel(book, notes))[0], book) for book in books])
+         elsewhere=[] if named else
+         [(channel_paths(member_channel(book, notes))[0], book) for book in books])
     for book in books:
         print("herald: also refreshed its page in booklet '%s'" % book)
 
