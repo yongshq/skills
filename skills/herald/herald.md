@@ -64,7 +64,10 @@ folder", "herald X's reports"), pass every file, or the folder, in one run. You
 pick the files: the ones named, or the ones that answer the request. The result
 is a **booklet**: a page of each file, every one with a **sidebar** on the left
 listing the whole booklet, like the navigation of a documentation site. The
-booklet opens as one tab on its own page, which shows the newest file.
+booklet opens as one tab on its own page, which shows the newest file. A tab
+already open on that page never turns into another file under the reader:
+when another file becomes the newest, the tab moves to the booklet's page of
+the file it was showing, at the same place, its sidebar in the new order.
 
 - the sidebar has the booklet's title at the top, then one link per file,
   **newest first**: its title, its date beneath, its first line of prose as the
@@ -103,10 +106,12 @@ as ever, and also refreshes that file's page in every booklet that holds it,
 and its entry in every page's sidebar there (re-rendering the booklet's other
 pages from their files when its title, date, summary or place changed), so an
 open booklet tab stays current; it never adds a file to a booklet or drops
-one. When no tab shows the lone page but a booklet tab shows that file (its
-page there, or the booklet's own page while the file is the newest), `--open`
-brings that tab forward instead of opening a second one; a render that names
-its own page with `--out` or `--channel` opens that page instead.
+one. Another file whose dated sections are out of order keeps its page there
+as it was, with a note on stderr, as its own render would refuse it. When no
+tab shows the lone page but a booklet tab shows that file (its page there,
+or the booklet's own page while the file is the newest), `--open` brings
+that tab forward instead of opening a second one; a render that names its
+own page with `--out` or `--channel` opens that page instead.
 Herald keeps which files each booklet holds under `~/.herald`, never beside the
 files. A folder's file that is not UTF-8 is skipped with a note; a file named
 outright that is not UTF-8 is refused. One file on its own is never a booklet.
@@ -239,8 +244,9 @@ file `book-<name>-<hash>--<file>-<hash>.html`, and which files it holds
 `book-<name>-<hash>.book.json`. Nothing is written
 beside the source files. A page not
 rewritten for 14 days is deleted whole, checked on every render; a booklet's
-pages of each file live and go with its own page, so no sidebar ever points
-at a page already gone.
+pages live and go together, with its `.book.json` record, which every render
+of the booklet or of a file in it rewrites, so no sidebar ever points at a
+page already gone.
 `~/.herald/config.json` holds the browser choice.
 
 ## Writing the Markdown

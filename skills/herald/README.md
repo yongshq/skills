@@ -78,7 +78,10 @@ whether the debug port answers.
   skipped; inline tags on a prose line dropped, their text kept); the title
   is the `# ` heading, else frontmatter `title:`, else the file name. The file
   on the page is marked `aria-current`. The booklet's own page,
-  `~/.herald/pages/book-<name>-<hash>.html`, shows the newest file. On a wide
+  `~/.herald/pages/book-<name>-<hash>.html`, shows the newest file; a tab
+  open on it never turns into another file: when another becomes the newest,
+  it moves to its booklet page of the file it showed (its marker names that
+  file), at the same scroll position. On a wide
   window the sidebar is a fixed column that scrolls by itself and the
   timeline rail moves to the right of the column from 1200px; under 900px
   the sidebar folds into a Contents toggle above the header, closed. A file
@@ -87,13 +90,16 @@ whether the debug port answers.
   every booklet that holds it (recorded in `book-<name>-<hash>.book.json`
   under `~/.herald/pages`, never beside the sources); when its sidebar entry
   changes, the booklet's other pages are rendered again from their files so
-  every sidebar agrees, and the booklet's own page follows whenever it shows
-  that file. `--open` counts a tab on any of the booklet's pages (matched by
-  the files it records) as its tab, and a lone `--open` of a file counts a
-  booklet tab showing that file (its page there, or the booklet's own page
-  while the file is the newest) as its tab (not with `--out` or `--channel`:
-  a named page opens itself). A booklet's pages are pruned with its own page,
-  never before it. A folder's non-UTF-8 file is skipped with a note. One file
+  every sidebar agrees (a file whose own render would refuse it for
+  out-of-order sections keeps its old page, said on stderr), and the
+  booklet's own page follows whenever it shows that file. `--open` counts a
+  tab on any of the booklet's pages (matched by the files it records) as its
+  tab, and a lone `--open` of a file counts a booklet tab showing that file
+  (its page there, or the booklet's own page while the file is the newest)
+  as its tab (not with `--out` or `--channel`:
+  a named page opens itself). A booklet's pages are pruned together, on its
+  `.book.json` record, which every render of the booklet or of a file in it
+  rewrites. A folder's non-UTF-8 file is skipped with a note. One file
   is never a booklet.
 - **Hot reload.** Each render writes a `<page>.ver.js` marker after the page;
   an open tab loads it as a script every 1.5 s and reloads on a new version,

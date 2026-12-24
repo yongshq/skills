@@ -2457,6 +2457,9 @@ BOOK_NAV_CSS = """
   .book-date.from-mtime { color: var(--faint); }
   @media (min-width: %(side)dpx) {
     body { padding-left: 256px; }
+    /* Centred in the room beside the sidebar, but never flush to it: once
+       that room is short, the column keeps a gutter on its left. */
+    .wrap { margin-left: max(28px, calc((100%% - 820px) / 2)); }
     .book-nav { margin: 0; }
     button.book-toggle { display: none; }
     .book-side, .book-nav.is-open .book-side {
@@ -2508,6 +2511,46 @@ BOOK_NAV_JS = """
   var SIDE = window.matchMedia('(min-width: %dpx)');
   if (SIDE.addEventListener) { SIDE.addEventListener('change', reveal); }
   reveal();
+
+  /* The booklet's own page shows its newest file, but never turns into
+     another file under a reader: when its marker says it now shows another
+     one, this tab goes to the page of the file it was showing, at the same
+     place, and that page's sidebar has the new order. With a draft edited,
+     the page still offers the reload first, and taking it goes there too. */
+  var FOLLOW = 'herald:follow:';
+  try {
+    // Arrived from the booklet's own page: its place, once laid out. A
+    // fresh page restores a reload's place before its layout is done.
+    var at = sessionStorage.getItem(FOLLOW + HERALD.verUrl);
+    if (at !== null) {
+      sessionStorage.removeItem(FOLLOW + HERALD.verUrl);
+      var land = function () { window.scrollTo(0, parseInt(at, 10) || 0); };
+      land();
+      window.addEventListener('load', land);
+    }
+  } catch (e) { /* storage blocked: the page opens at its top */ }
+  var shows = nav.getAttribute('data-shows');
+  var reload = window.heraldVersion;
+  if (!shows || !reload) { return; }
+  function away() {
+    try {
+      sessionStorage.setItem(FOLLOW + nav.getAttribute('data-shows-ver'), String(window.scrollY));
+    } catch (e) { /* storage blocked: the page opens at its top */ }
+    location.replace(shows + location.hash);
+  }
+  window.heraldVersion = function (v, now) {
+    if (!v || v === HERALD.version || !now || now === shows) { reload(v); return; }
+    if (document.querySelector('.card.is-edited') === null) { away(); return; }
+    reload(v);
+    var banner = document.getElementById('herald-banner');
+    if (banner && !banner.hasAttribute('data-away')) {
+      banner.setAttribute('data-away', '');
+      banner.addEventListener('click', function (e) {
+        var go = e.target.closest('button');
+        if (go && !go.classList.contains('ghost')) { e.stopPropagation(); away(); }
+      }, true);
+    }
+  };
 })();
 """ % BOOK_SIDE_MIN
 
@@ -2640,12 +2683,13 @@ def booklet_order(entries):
     return sorted(entries, key=lambda e: (e["date"], e["time"] or ""), reverse=True)
 
 
-def book_nav(title, entries, current):
+def book_nav(title, entries, current, shows=None):
     """The sidebar on every page of a booklet: the booklet's title, then one
     link per entry, in the order given, to entry["href"]: its title, its date
     beneath, its summary as the link's tooltip. The entry for `current`, the
     file this page shows, is marked as the page. On a narrow window it folds
-    into a Contents toggle naming that file."""
+    into a Contents toggle naming that file. `shows`, on the booklet's own
+    page, is (that file's page, its marker) as hrefs."""
     count = len(entries)
     shown = next((e["title"] for e in entries if e["path"] == current), "")
     rows = []
@@ -2657,12 +2701,13 @@ def book_nav(title, entries, current):
                 ' aria-current="page"' if e["path"] == current else "", esc(e["title"]),
                 " from-mtime" if e["mtime"] else "",
                 "file modified" if e["mtime"] else "dated in the file", esc(e["date"])))
-    return ('<nav class="book-nav" aria-label="Booklet">'
+    return ('<nav class="book-nav" aria-label="Booklet"%s>'
             '<button class="book-toggle" type="button" aria-expanded="false">'
             '<span class="book-toggle-k">Contents</span><span class="book-toggle-cur">%s</span>'
             '</button><div class="book-side"><div class="book-head">'
             '<div class="book-name">%s</div><div class="book-count">%d %s</div></div>'
             '<ol class="book-list">%s</ol></div></nav>' % (
+                ' data-shows="%s" data-shows-ver="%s"' % tuple(map(esc, shows)) if shows else "",
                 esc(shown), esc(title), count, "file" if count == 1 else "files", "".join(rows)))
 
 
@@ -2804,17 +2849,18 @@ def prune():
         except OSError:
             return False
 
-    # A booklet's member pages live and age out with its own page: a lone
-    # render may refresh only one of them, and no sidebar may link to a page
-    # already gone.
+    # A booklet's pages live and age out together, on its record: every
+    # render of the booklet, and every lone render of a file in it, rewrites
+    # the record, while a lone render may rewrite only one page (not even the
+    # booklet's own), and no sidebar may link to a page already gone.
     keep, drop = set(), set()
     for name in names:
         if not name.endswith(".book.json"):
             continue
         channel = name[:-len(".book.json")]
         members = {member_channel(channel, p) for p in book_paths(os.path.join(CACHE_DIR, name))}
-        if channel + ".html" in names and not old(channel + ".html"):
-            keep |= members
+        if channel + ".html" in names and not old(name):
+            keep |= members | {channel}
         else:
             drop |= members | {channel}
 
@@ -3339,16 +3385,34 @@ def main():
         print("herald: also refreshed its page in booklet '%s'" % book)
 
 
-def write_page(page_path, ver_path, page, version):
-    """Write a page and then its version marker; whether the page existed."""
+def write_page(page_path, ver_path, page, version, shows=None):
+    """Write a page and then its version marker; whether the page existed.
+    `shows`, for a booklet's own page, is the href of the page of the file it
+    shows now, said in the marker so an open tab showing another file can
+    tell."""
     existed = os.path.exists(page_path)
     with open(page_path, "w", encoding="utf-8") as fh:
         fh.write(page)
     # Written after the page, so a poller can never see a version the page
     # itself has not been rewritten to yet.
     with open(ver_path, "w", encoding="utf-8") as fh:
-        fh.write("heraldVersion(%s);\n" % json.dumps(version))
+        fh.write("heraldVersion(%s);\n" % ", ".join(
+            json.dumps(v) for v in (version, shows) if v is not None))
     return existed
+
+
+def order_refusal(path, notes_md):
+    """Why a Markdown file's text is refused for its dated sections being
+    out of order, or None when they are in order."""
+    # build_notes warns of its own parse problems; this parse stays quiet so
+    # they are not said twice.
+    with contextlib.redirect_stderr(io.StringIO()):
+        problems = order_problems_either_way(parse_notes(notes_md)[2])
+    if not problems:
+        return None
+    return ("dated sections in %s are out of order:\n  %s\nMove whole dated sections "
+            "so they run in one direction, oldest first, newest last (or newest "
+            "first throughout), then re-render." % (path, "\n  ".join(problems)))
 
 
 def read_notes(path, force, skip_undecodable=False):
@@ -3366,14 +3430,9 @@ def read_notes(path, force, skip_undecodable=False):
             return None
         sys.exit("herald: cannot read %s: not UTF-8" % path)
     # A section added in the wrong place renders in the wrong place, so
-    # say so here rather than on the page. build_notes warns of its own
-    # parse problems; this parse stays quiet so they are not said twice.
-    with contextlib.redirect_stderr(io.StringIO()):
-        problems = order_problems_either_way(parse_notes(notes_md)[2])
-    if problems:
-        msg = ("dated sections in %s are out of order:\n  %s\nMove whole dated sections "
-               "so they run in one direction, oldest first, newest last (or newest "
-               "first throughout), then re-render." % (path, "\n  ".join(problems)))
+    # say so here rather than on the page.
+    msg = order_refusal(path, notes_md)
+    if msg:
         if not force:
             sys.exit("herald: %s Page not written." % msg)
         warn(msg + " Rendered anyway (--force).")
@@ -3429,13 +3488,18 @@ def write_book_page(channel, title, path, notes_md, paths, entries, front=False)
             return None
         return page_href(pages[full]) + sep + frag if full in pages else None
 
+    # The booklet's own page says which file's page it stands for, on the
+    # page and in its marker, so an open tab on it follows that file rather
+    # than turn into another one when another file becomes the newest.
+    shows = (page_href(pages[path]), page_href(channel_paths(member_channel(channel, path))[1])
+             ) if front else None
     folder_assets = assets_folder(ver_path)
     assets = Assets(base, folder_assets, page_href(folder_assets) + "/")
     page, version = build_notes(notes_md, name=os.path.splitext(os.path.basename(path))[0],
                                 ver_url=page_href(ver_path), poll_ms=POLL_MS, assets=assets,
-                                nav=book_nav(title, entries, path), links=resolve)
+                                nav=book_nav(title, entries, path, shows), links=resolve)
     assets.prune()
-    return version, write_page(page_path, ver_path, page, version)
+    return version, write_page(page_path, ver_path, page, version, shows and shows[0])
 
 
 def write_front(channel, title, paths, entries, texts):
@@ -3528,8 +3592,15 @@ def refresh_booklets(path, notes_md):
             known = {e["path"]: e for e in new}
             for p in paths:
                 md = read_quietly(p) if p != path else None
-                if md is not None:
-                    texts[p] = md
+                if md is None:
+                    continue
+                msg = order_refusal(p, md)
+                if msg:
+                    # Its own render would refuse it, so this one does not
+                    # write it either: its page, and its entry, stay as they were.
+                    warn("%s Its page in booklet '%s' was left as it was." % (msg, channel))
+                    continue
+                texts[p] = md
             new = booklet_order([book_entry(channel, p, texts[p]) if p in texts else known[p]
                                  for p in paths if p in texts or p in known])
         for p, md in texts.items():

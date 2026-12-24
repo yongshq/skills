@@ -1238,14 +1238,51 @@ class Booklet(unittest.TestCase):
         # The newest file's page, at the booklet's own path: its own marker,
         # nothing else.
         member, channel = os.path.basename(self.member("latest.md"))[:-5], os.path.basename(book)[:-5]
-        self.assertEqual(unstamped(front), unstamped(newest.replace(
+        # It says which file's page it stands for, on the page and in its
+        # marker, so an open tab on it can tell when the newest changes.
+        shows = ' data-shows="%s.html" data-shows-ver="%s.ver.js"' % (member, member)
+        self.assertEqual(front.count(shows), 1)
+        self.assertNotIn(' data-shows="', newest)
+        self.assertEqual(unstamped(front.replace(shows, "")), unstamped(newest.replace(
             member + ".ver.js", channel + ".ver.js")))
+        self.assertEqual(self.read(book[:-5] + ".ver.js"),
+                         'heraldVersion("%s", "%s.html");\n' % (version_of(front), member))
+        self.assertEqual(self.read(self.member("latest.md")[:-5] + ".ver.js"),
+                         'heraldVersion("%s");\n' % version_of(newest))
         # Once another file is newer, the booklet's page shows that one.
         with open(self.path("week.md"), "a", encoding="utf-8") as fh:
             fh.write("\n## 2026-12-23 Later still\n\nNewer.\n")
         self.run_herald(self.path("latest.md"), self.path("week.md"), self.path("older/audit.md"))
         self.assertIn("<title>Weekly report</title>", self.read(book))
         self.assertIn("Later still", self.read(book))
+        week = os.path.basename(self.member("week.md"))
+        self.assertIn(' data-shows="%s"' % week, self.read(book))
+        self.assertTrue(self.read(book[:-5] + ".ver.js").endswith(', "%s");\n' % week))
+        # A lone render that makes another file the newest says so the same way.
+        with open(self.path("older/audit.md"), "a", encoding="utf-8") as fh:
+            fh.write("\n## 2026-12-24 Signed off\n\nDone.\n")
+        self.assertEqual(self.run_herald(self.path("older/audit.md")).returncode, 0)
+        self.assertTrue(self.read(book[:-5] + ".ver.js").endswith(
+            ', "%s");\n' % os.path.basename(self.member("older/audit.md", book))))
+        self.assertIn("Signed off", self.read(book))
+
+    def test_the_booklets_own_page_follows_its_file_in_an_open_tab(self):
+        # The page itself: a tab on the booklet's own page goes to the page
+        # of the file it shows once its marker names another file, keeping its
+        # place; the same file, or an old two-part-less marker, just reloads.
+        book = self.run_herald(self.path("latest.md"), self.path("week.md")).stdout.splitlines()[0]
+        front = self.read(book)
+        self.assertIn("window.heraldVersion = function (v, now)", front)
+        self.assertIn("location.replace(shows + location.hash)", front)
+        self.assertIn("sessionStorage.setItem(FOLLOW + nav.getAttribute('data-shows-ver')", front)
+        # The page it goes to takes that place once laid out.
+        self.assertIn("sessionStorage.getItem(FOLLOW + HERALD.verUrl)",
+                      self.read(self.member("latest.md", book)))
+        # The lone page's reload is left exactly as it was.
+        lone = self.read(self.run_herald(self.path("week.md")).stdout.splitlines()[0])
+        self.assertNotIn("data-shows", lone)
+        self.assertNotIn(' data-shows="', self.read(self.member("week.md", book)))
+        self.assertNotIn("function (v, now)", lone)
 
     def test_a_booklet_page_moves_the_rail_aside_for_the_sidebar(self):
         self.run_herald(self.path("latest.md"), self.path("week.md"))
@@ -1301,8 +1338,10 @@ class Booklet(unittest.TestCase):
         ver = re.search(r'verUrl: "([^"]+)", pollMs: 1500', page).group(1)
         self.assertEqual(ver, os.path.basename(book)[:-5] + ".ver.js")
         version = re.search(r'version: "([0-9a-f]{16})"', page).group(1)
+        # Its marker also names the page of the file it shows.
         self.assertEqual(self.read(os.path.join(os.path.dirname(book), ver)),
-                         'heraldVersion("%s");\n' % version)
+                         'heraldVersion("%s", "%s");\n' % (version, re.search(
+                             r' data-shows="([^"]+)"', page).group(1)))
         self.assertIn('<div class="book-name">Two</div>', self.read(self.run_herald(
             self.path("week.md"), self.path("loose.md"), "--title", "Two").stdout.splitlines()[0]))
 
@@ -1498,11 +1537,57 @@ class Booklet(unittest.TestCase):
         self.assertIn('href="%s"' % os.path.basename(self.member("week.md", front)),
                       self.read(self.member("latest.md", front)))
 
+    def test_a_lone_render_of_an_older_file_keeps_the_whole_booklet(self):
+        # A lone render of a file that is not the newest leaves the booklet's
+        # own page as it was, but the booklet still lives: it ages on its
+        # record, which every refresh rewrites.
+        a, b = self.path("latest.md"), self.path("week.md")
+        front = self.run_herald(a, b).stdout.splitlines()[0]
+        before = self.read(front)
+        self.age("*", 15)
+        with open(b, "a", encoding="utf-8") as fh:
+            fh.write("\nBody v2.\n")
+        res = self.run_herald(b)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("also refreshed its page in booklet '%s'" % os.path.basename(front)[:-5],
+                      res.stdout)
+        self.assertEqual(self.read(front), before)
+        for page in (front, self.member("latest.md", front), self.member("week.md", front),
+                     front[:-5] + ".book.json", front[:-5] + ".ver.js"):
+            self.assertTrue(os.path.isfile(page), page)
+        self.assertIn("Body v2.", self.read(self.member("week.md", front)))
+
+    def test_a_lone_render_keeps_the_old_page_of_a_file_its_own_render_refuses(self):
+        a, b = self.path("latest.md"), self.path("week.md")
+        front = self.run_herald(a, b).stdout.splitlines()[0]
+        week_before = self.read(self.member("week.md", front))
+        self.write("week.md", "# Weekly report\n\n## 2026-12-01 One\n\nx\n\n"
+                   "## 2026-12-06 Two\n\ny\n\n## 2026-12-03 Three\n\nz\n")
+        for args in ([b], [a, b]):
+            res = self.run_herald(*args)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("Page not written", res.stderr)
+        # A new date for latest.md changes its sidebar entry, so the other
+        # pages are rendered again: but not week.md's, which its own render
+        # refuses. Its page and its entry stay as they were, said on stderr.
+        self.write("latest.md", self.read(a).replace("# Weekly report, 2026-12-20",
+                                                     "# Weekly report, 2026-12-21 Again"))
+        res = self.run_herald(a)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("dated sections in %s are out of order" % b, res.stderr)
+        self.assertIn("Its page in booklet '%s' was left as it was." % os.path.basename(front)[:-5],
+                      res.stderr)
+        self.assertEqual(self.read(self.member("week.md", front)), week_before)
+        rows = self.rows(self.read(self.member("latest.md", front)), front)
+        self.assertEqual([(r[0], r[6]) for r in rows],
+                         [(a, "2026-12-21"), (b, "2026-12-13")])
+        self.assertIn("2026-12-21 Again", self.read(front))
+
     def test_a_booklet_ages_out_whole(self):
         a, b = self.path("week.md"), self.path("loose.md")
         front = self.run_herald(a, b).stdout.splitlines()[0]
         kept = self.run_herald(self.path("latest.md"), b).stdout.splitlines()[0]
-        # Its own page is old but one member page was touched since: all
+        # Its record is old but one member page was touched since: all
         # of it goes, record included, and nothing else does.
         self.age(os.path.basename(front)[:-5] + "*", 19)
         os.utime(self.member("week.md", front))
@@ -1525,6 +1610,10 @@ class Booklet(unittest.TestCase):
             self.assertNotEqual(res.returncode, 0)
             self.assertIn("herald: cannot read %s: not UTF-8" % self.path("latin.md"), res.stderr)
             self.assertNotIn("Traceback", res.stderr)
+
+
+def version_of(page):
+    return re.search(r'version: "([0-9a-f]{16})"', page).group(1)
 
 
 def glob_pages(home, pattern):
