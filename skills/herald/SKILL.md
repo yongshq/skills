@@ -27,8 +27,10 @@ python3 ~/.claude/skills/herald/herald.py <file.md>          # render
 python3 ~/.claude/skills/herald/herald.py <file.md> --open   # render and show it
 ```
 
-Pass `--open` only when the user asked to see the page ("herald it", "show
-me"). If the skill is installed somewhere other than `~/.claude/skills/herald/`,
+Pass `--open` only when the user asked to see the page ("herald this", "herald
+it", "open the herald page for this", "the herald html page" or "herald
+artifact" for something, "show me"). "Herald this" always means render and
+open. If the skill is installed somewhere other than `~/.claude/skills/herald/`,
 use `herald.py` from this skill's folder instead. For a quick JSON page, write
 the payload to the session scratchpad and pass its path.
 

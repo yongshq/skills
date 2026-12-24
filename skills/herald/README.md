@@ -79,10 +79,36 @@ whether the debug port answers.
 This skill was called loupe until December 2026. herald.py never reads the old
 names, so an install that predates the rename needs a one-time move:
 
-1. Before the first herald render, `mv ~/.loupe ~/.herald` (pages, notes,
-   `config.json` and the extension copy; skip it if `~/.loupe` does not
-   exist). Under WSL also move `%LOCALAPPDATA%\loupe` to
-   `%LOCALAPPDATA%\herald`.
+1. Move `~/.loupe` (pages, notes, `config.json` and the extension copy) to
+   `~/.herald`. Never plain `mv ~/.loupe ~/.herald` once `~/.herald` exists:
+   `mv` then moves the old folder inside it as `~/.herald/.loupe`, and herald
+   silently finds none of your notes. A render or an older test run may
+   already have made an empty `~/.herald/pages`. This handles every case:
+   it drops empty folders from `~/.herald` (if that empties it, the whole
+   folder is moved), then moves each entry of `~/.loupe` across one by one
+   and leaves any entry `~/.herald` already has for you to merge by hand:
+
+   ```sh
+   if [ -d ~/.loupe ]; then
+     [ -d ~/.herald ] && find ~/.herald -depth -type d -empty -delete
+     if [ ! -e ~/.herald ]; then
+       mv ~/.loupe ~/.herald
+     else
+       find ~/.loupe -mindepth 1 -maxdepth 1 | while IFS= read -r entry; do
+         name=$(basename "$entry")
+         if [ -e ~/.herald/"$name" ]; then
+           echo "kept ~/.loupe/$name: ~/.herald/$name exists, merge it by hand"
+         else
+           mv "$entry" ~/.herald/
+         fi
+       done
+       rmdir ~/.loupe 2>/dev/null
+     fi
+   fi
+   ```
+
+   Under WSL also move `%LOCALAPPDATA%\loupe` to `%LOCALAPPDATA%\herald`,
+   the same way if the target already exists.
 2. Rename any `LOUPE_*` environment variables in your shell profile to
    `HERALD_*` (`HERALD_HOME`, `HERALD_BROWSER`, `HERALD_DEBUG_PORT`,
    `HERALD_PROFILE_DIR`, `HERALD_TICKET_URL`, `HERALD_TEST_BROWSER`).
@@ -95,8 +121,10 @@ names, so an install that predates the rename needs a one-time move:
    new extension only gathers tabs marked `#herald`, into a "Herald Artifacts"
    group.
 5. In repos where `--out` wrote pages, the hidden sidecar folder is now
-   `.herald/` beside the page: update any `.loupe/` ignore rule and delete the
-   old folder.
+   `.herald/` beside the page: update any `.loupe/` ignore rule, render each
+   page again with herald, and only after that delete the old `.loupe/`
+   folder. Until it is rendered again, the old page still loads its images
+   and version marker from `.loupe/`.
 
 Tabs still open on a loupe page stop live-reloading; render again and open the
 new page.

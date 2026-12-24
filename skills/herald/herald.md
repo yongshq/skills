@@ -82,8 +82,10 @@ also paste the content into the terminal: that defeats the point of the page.
 
 The script does not launch a browser unless you pass `--open`.
 
-- **The user asked to see it** in the message you are answering ("herald it",
-  "show me", "open it in the browser"): pass `--open`.
+- **The user asked to see it** in the message you are answering ("herald
+  this", "herald it", "open the herald page for this", "the herald html
+  page" or "herald artifact" for something, "show me", "open it in the
+  browser"): pass `--open`. "Herald this" always means render and open.
 - **You decided a page was worth building** on your own: no `--open`. Write it,
   give the path in one line, and let them open it.
 - **A page already open**: no flag needed; it reloads itself.

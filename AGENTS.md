@@ -16,6 +16,6 @@ apply the relevant method file when its trigger matches. Currently available:
   "herald it", "open the herald page for this" or "show me", or wants the
   current work shown as a page, keep the work's markdown file up to date and run
   `python3 skills/herald/herald.py <file.md>` (add `--open` when they asked to
-  see it). It renders one consistent HTML page with a timeline of the file's
-  dated sections and refreshes the already-open tab on re-render. Never
-  hand-write the HTML.
+  see it; "herald this" always asks to see it). It renders one consistent HTML
+  page with a timeline of the file's dated sections and refreshes the
+  already-open tab on re-render. Never hand-write the HTML.
