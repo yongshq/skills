@@ -97,11 +97,9 @@ whether the debug port answers.
   out-of-order sections keeps its old page, said on stderr), and the
   booklet's own page follows whenever it shows that file. `--open` counts a
   tab on any of the booklet's pages (matched by the files it records) as its
-  tab, and a lone `--open` of a file counts a booklet tab showing that file
-  (its page there, or the booklet's own page when the file already was the
-  newest before this render; a file that just became the newest is not what
-  a tab there shows)
-  as its tab (not with `--out` or `--channel`:
+  tab, and a lone `--open` of a file counts a booklet tab on that file's
+  page there as its tab, never one on the booklet's own page, which may show
+  another file (not with `--out` or `--channel`:
   a named page opens itself). A booklet's pages are pruned together, on its
   `.book.json` record, which every render of the booklet or of a file in it
   rewrites. A folder's non-UTF-8 file is skipped with a note. One file

@@ -2091,22 +2091,20 @@ class DebugPortCheck(unittest.TestCase):
         state = herald.channel_paths(herald.md_channel(self.notes))[2]
         self.assertFalse(herald.read_state(state).get("window_open"))
 
-    def test_a_lone_open_takes_a_booklet_tab_on_its_own_page_while_the_file_is_newest(self):
+    def test_a_lone_open_never_takes_the_booklets_own_page_even_of_its_newest_file(self):
         other = os.path.join(self.dir, "other.md")
         with open(other, "w", encoding="utf-8") as fh:
             fh.write("# Other\n\n## 2026-09-01 Older\n\ny\n")
         book = self.open_booklet(self.notes, other).splitlines()[0]
-        # The booklet's own page shows its newest file, this one.
+        # The booklet's own page shows its newest file, this one, but a tab
+        # there may be held on another file by an edited draft: not its tab.
         self.server.targets[0]["url"] = herald.file_url(book) + "#herald"
         out = self.open_page()
-        self.assertEqual((len(self.opened), self.server.activated), (1, ["T1"]))
-        self.assertIn("as its page in booklet '%s'" % os.path.basename(book)[:-5], out)
-        # Once another file is newer, that page shows it, not this one.
-        with open(other, "a", encoding="utf-8") as fh:
-            fh.write("\n## 2026-11-01 Newer\n\nz\n")
-        self.open_booklet(self.notes, other)
-        self.assertIn("opened in", self.open_page())
-        self.assertEqual(len(self.opened), 2)
+        self.assertIn("opened in", out)
+        self.assertNotIn("as its page in booklet", out)
+        self.assertEqual((len(self.opened), self.server.activated), (2, []))
+        self.assertEqual(os.path.realpath(self.opened[-1]), os.path.realpath(
+            os.path.join(herald.CACHE_DIR, herald.md_channel(self.notes) + ".html")))
 
     def test_a_lone_open_of_a_file_just_made_newest_does_not_take_the_booklets_own_page(self):
         other = os.path.join(self.dir, "other.md")

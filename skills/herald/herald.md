@@ -110,9 +110,8 @@ pages from their files when its title, date, summary or place changed), so an
 open booklet tab stays current; it never adds a file to a booklet or drops
 one. Another file whose dated sections are out of order keeps its page there
 as it was, with a note on stderr, as its own render would refuse it. When no
-tab shows the lone page but a booklet tab shows that file (its page there,
-or the booklet's own page when the file already was the newest before this
-render), `--open` brings
+tab shows the lone page but a booklet tab is on that file's page there (never
+the booklet's own page, which may show another file), `--open` brings
 that tab forward instead of opening a second one; a render that names its
 own page with `--out` or `--channel` opens that page instead.
 Herald keeps which files each booklet holds under `~/.herald`, never beside the

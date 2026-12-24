@@ -3605,8 +3605,7 @@ def refresh_booklets(path, notes_md):
     of the booklet is rendered again, the others from their files as they
     are now, so every sidebar agrees; the booklet's own page too whenever it
     shows this file, the newest. Which files a booklet holds is left as it
-    is. Returns [(booklet channel, its pages an open tab shows this file
-    on)]."""
+    is. Returns [(booklet channel, [this file's page in it])]."""
     path = os.path.realpath(path)
     try:
         names = sorted(os.listdir(CACHE_DIR))
@@ -3647,14 +3646,11 @@ def refresh_booklets(path, notes_md):
             with (contextlib.redirect_stderr(io.StringIO()) if p != path
                   else contextlib.nullcontext()):
                 write_book_page(channel, title, p, md, paths, new)
-        front = write_front(channel, title, paths, new, texts)[0] is not None
-        shows = [channel_paths(member_channel(channel, path))[0]]
-        # A tab on the booklet's own page shows the file it was loaded with,
-        # and goes to that file's page when another becomes the newest: it
-        # shows this file only when this file already was the newest.
-        if front and old and old[0]["path"] == path:
-            shows.append(channel_paths(channel)[0])
-        done.append((channel, shows))
+        write_front(channel, title, paths, new, texts)
+        # Only this file's own page in the booklet counts as its tab there. A
+        # tab on the booklet's own page may show another file (one it was
+        # loaded with, or one an edited draft holds it on), so it never does.
+        done.append((channel, [channel_paths(member_channel(channel, path))[0]]))
     return done
 
 
@@ -3663,9 +3659,9 @@ def show(page_path, state_path, version, existed, label, do_open, force_open, me
     """Say where the page is, and open it when asked, unless a tab already
     shows it. `members` are a booklet's lines for its member pages; for a
     `booklet`, a tab showing any of them is its tab too. `elsewhere` are
-    (page, booklet) pairs, each page of a booklet showing the same file (its
-    page there, and the booklet's own page when it already was the newest):
-    when no tab shows this page, a tab showing one of those is its tab."""
+    (page, booklet) pairs, each the same file's page in a booklet (never a
+    booklet's own page): when no tab shows this page, a tab showing one of
+    those is its tab."""
     state = read_state(state_path)
     believed_open = bool(state.get("window_open")) and existed
 
