@@ -81,7 +81,10 @@ whether the debug port answers.
   `~/.herald/pages/book-<name>-<hash>.html`, shows the newest file; a tab
   open on it never turns into another file: when another becomes the newest,
   it moves to its booklet page of the file it showed (its marker names that
-  file), at the same scroll position. On a wide
+  file), at the same scroll position; when that file has left the booklet
+  (the marker lists the pages it holds), it reloads as the booklet's own
+  page. A booklet render turns a departed file's page in it into a step to
+  the booklet's own page, so a tab there goes to it. On a wide
   window the sidebar is a fixed column that scrolls by itself and the
   timeline rail moves to the right of the column from 1200px; under 900px
   the sidebar folds into a Contents toggle above the header, closed. A file
@@ -95,7 +98,9 @@ whether the debug port answers.
   booklet's own page follows whenever it shows that file. `--open` counts a
   tab on any of the booklet's pages (matched by the files it records) as its
   tab, and a lone `--open` of a file counts a booklet tab showing that file
-  (its page there, or the booklet's own page while the file is the newest)
+  (its page there, or the booklet's own page when the file already was the
+  newest before this render; a file that just became the newest is not what
+  a tab there shows)
   as its tab (not with `--out` or `--channel`:
   a named page opens itself). A booklet's pages are pruned together, on its
   `.book.json` record, which every render of the booklet or of a file in it

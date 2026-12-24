@@ -11,6 +11,7 @@ WSL), and skip otherwise. The extension trace needs node, and skips without.
 
 import contextlib
 import datetime
+import hashlib
 import html
 import http.client
 import io
@@ -1245,8 +1246,14 @@ class Booklet(unittest.TestCase):
         self.assertNotIn(' data-shows="', newest)
         self.assertEqual(unstamped(front.replace(shows, "")), unstamped(newest.replace(
             member + ".ver.js", channel + ".ver.js")))
-        self.assertEqual(self.read(book[:-5] + ".ver.js"),
-                         'heraldVersion("%s", "%s.html");\n' % (version_of(front), member))
+        # It lists the pages of the files it holds, so a tab on it can tell
+        # whether the file it shows is still in it.
+        holds = sorted(os.path.basename(self.member(n, book)) for n in (
+            "latest.md", "week.md", "older/audit.md"))
+        marker = self.read(book[:-5] + ".ver.js")
+        self.assertTrue(marker.startswith('heraldVersion("%s", "%s.html", [' % (
+            version_of(front), member)), marker)
+        self.assertEqual(sorted(json.loads(marker[marker.index("["):-len(");\n")])), holds)
         self.assertEqual(self.read(self.member("latest.md")[:-5] + ".ver.js"),
                          'heraldVersion("%s");\n' % version_of(newest))
         # Once another file is newer, the booklet's page shows that one.
@@ -1257,13 +1264,13 @@ class Booklet(unittest.TestCase):
         self.assertIn("Later still", self.read(book))
         week = os.path.basename(self.member("week.md"))
         self.assertIn(' data-shows="%s"' % week, self.read(book))
-        self.assertTrue(self.read(book[:-5] + ".ver.js").endswith(', "%s");\n' % week))
+        self.assertIn(', "%s", [' % week, self.read(book[:-5] + ".ver.js"))
         # A lone render that makes another file the newest says so the same way.
         with open(self.path("older/audit.md"), "a", encoding="utf-8") as fh:
             fh.write("\n## 2026-12-24 Signed off\n\nDone.\n")
         self.assertEqual(self.run_herald(self.path("older/audit.md")).returncode, 0)
-        self.assertTrue(self.read(book[:-5] + ".ver.js").endswith(
-            ', "%s");\n' % os.path.basename(self.member("older/audit.md", book))))
+        self.assertIn(', "%s", [' % os.path.basename(self.member("older/audit.md", book)),
+                      self.read(book[:-5] + ".ver.js"))
         self.assertIn("Signed off", self.read(book))
 
     def test_the_booklets_own_page_follows_its_file_in_an_open_tab(self):
@@ -1272,7 +1279,9 @@ class Booklet(unittest.TestCase):
         # place; the same file, or an old two-part-less marker, just reloads.
         book = self.run_herald(self.path("latest.md"), self.path("week.md")).stdout.splitlines()[0]
         front = self.read(book)
-        self.assertIn("window.heraldVersion = function (v, now)", front)
+        self.assertIn("window.heraldVersion = function (v, now, holds)", front)
+        # A file that has left the booklet has no page to go to: it reloads.
+        self.assertIn("(holds && holds.indexOf(shows) < 0)) { reload(v); return; }", front)
         self.assertIn("location.replace(shows + location.hash)", front)
         self.assertIn("sessionStorage.setItem(FOLLOW + nav.getAttribute('data-shows-ver')", front)
         # The page it goes to takes that place once laid out.
@@ -1283,6 +1292,42 @@ class Booklet(unittest.TestCase):
         self.assertNotIn("data-shows", lone)
         self.assertNotIn(' data-shows="', self.read(self.member("week.md", book)))
         self.assertNotIn("function (v, now)", lone)
+
+    def test_a_file_that_leaves_the_booklet_leaves_a_step_to_its_own_page(self):
+        png(os.path.join(self.src, "shot.png"), 2, 2)
+        stamp = os.path.getmtime(self.path("loose.md"))
+        with open(self.path("loose.md"), "a", encoding="utf-8") as fh:
+            fh.write("\n![s](shot.png)\n")
+        os.utime(self.path("loose.md"), (stamp, stamp))
+        book = self.run_herald(self.src).stdout.splitlines()[0]
+        gone = self.member("loose.md")
+        self.assertIn(' data-shows="%s"' % os.path.basename(gone), self.read(book))
+        self.assertTrue(os.path.isdir(gone[:-5] + ".assets"))
+        before = self.read(gone[:-5] + ".ver.js")
+        # The front's file leaves the folder; the folder is rendered again.
+        os.rename(self.path("loose.md"), os.path.join(self.dir, "loose.md"))
+        self.assertEqual(self.run_herald(self.src).returncode, 0)
+        front_marker = self.read(book[:-5] + ".ver.js")
+        holds = json.loads(front_marker[front_marker.index("["):-len(");\n")])
+        self.assertNotIn(os.path.basename(gone), holds)
+        self.assertIn(os.path.basename(self.member("week.md")), holds)
+        # Its page there is a step to the booklet's own page, with a new
+        # marker so an open tab on it reloads into that step.
+        page = self.read(gone)
+        self.assertNotIn("book-nav", page)
+        self.assertIn('<script>location.replace("%s" + location.hash);</script>'
+                      % os.path.basename(book), page)
+        self.assertIn('<a href="%s">Go to reports</a>' % os.path.basename(book), page)
+        marker = self.read(gone[:-5] + ".ver.js")
+        self.assertNotEqual(marker, before)
+        self.assertEqual(marker, 'heraldVersion("%s");\n'
+                         % hashlib.sha1(page.encode("utf-8")).hexdigest()[:16])
+        self.assertFalse(os.path.exists(gone[:-5] + ".assets"))
+        # No page of the booklet links to it any more.
+        for name in ("week.md", "same-day.md", "latest.md"):
+            self.assertNotIn(os.path.basename(gone), self.read(self.member(name)))
+        # A file that never was in it gets no page.
+        self.assertFalse(os.path.exists(self.member("older/audit.md")))
 
     def test_a_booklet_page_moves_the_rail_aside_for_the_sidebar(self):
         self.run_herald(self.path("latest.md"), self.path("week.md"))
@@ -1339,9 +1384,9 @@ class Booklet(unittest.TestCase):
         self.assertEqual(ver, os.path.basename(book)[:-5] + ".ver.js")
         version = re.search(r'version: "([0-9a-f]{16})"', page).group(1)
         # Its marker also names the page of the file it shows.
-        self.assertEqual(self.read(os.path.join(os.path.dirname(book), ver)),
-                         'heraldVersion("%s", "%s");\n' % (version, re.search(
-                             r' data-shows="([^"]+)"', page).group(1)))
+        self.assertTrue(self.read(os.path.join(os.path.dirname(book), ver)).startswith(
+            'heraldVersion("%s", "%s", [' % (version, re.search(
+                r' data-shows="([^"]+)"', page).group(1))))
         self.assertIn('<div class="book-name">Two</div>', self.read(self.run_herald(
             self.path("week.md"), self.path("loose.md"), "--title", "Two").stdout.splitlines()[0]))
 
@@ -2062,6 +2107,24 @@ class DebugPortCheck(unittest.TestCase):
         self.open_booklet(self.notes, other)
         self.assertIn("opened in", self.open_page())
         self.assertEqual(len(self.opened), 2)
+
+    def test_a_lone_open_of_a_file_just_made_newest_does_not_take_the_booklets_own_page(self):
+        other = os.path.join(self.dir, "other.md")
+        with open(other, "w", encoding="utf-8") as fh:
+            fh.write("# Other\n\n## 2026-11-01 Newer\n\nz\n")
+        book = self.open_booklet(self.notes, other).splitlines()[0]
+        # The tab on the booklet's own page shows the other file, the newest.
+        self.server.targets[0]["url"] = herald.file_url(book) + "#herald"
+        # This file becomes the newest by its own render: that tab still
+        # shows the other file and goes to its page, so this one opens.
+        with open(self.notes, "a", encoding="utf-8") as fh:
+            fh.write("\n## 2026-12-01 Newest\n\nw\n")
+        out = self.open_page()
+        self.assertIn("opened in", out)
+        self.assertNotIn("as its page in booklet", out)
+        self.assertEqual((len(self.opened), self.server.activated), (2, []))
+        self.assertEqual(os.path.realpath(self.opened[-1]), os.path.realpath(
+            os.path.join(herald.CACHE_DIR, herald.md_channel(self.notes) + ".html")))
 
     def test_a_lone_open_naming_its_page_opens_that_page(self):
         other = os.path.join(self.dir, "other.md")

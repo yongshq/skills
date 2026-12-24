@@ -2516,7 +2516,9 @@ BOOK_NAV_JS = """
      another file under a reader: when its marker says it now shows another
      one, this tab goes to the page of the file it was showing, at the same
      place, and that page's sidebar has the new order. With a draft edited,
-     the page still offers the reload first, and taking it goes there too. */
+     the page still offers the reload first, and taking it goes there too.
+     When that file has left the booklet (the marker lists the pages it
+     holds), there is no page of it to go to: this one reloads instead. */
   var FOLLOW = 'herald:follow:';
   try {
     // Arrived from the booklet's own page: its place, once laid out. A
@@ -2538,8 +2540,9 @@ BOOK_NAV_JS = """
     } catch (e) { /* storage blocked: the page opens at its top */ }
     location.replace(shows + location.hash);
   }
-  window.heraldVersion = function (v, now) {
-    if (!v || v === HERALD.version || !now || now === shows) { reload(v); return; }
+  window.heraldVersion = function (v, now, holds) {
+    if (!v || v === HERALD.version || !now || now === shows
+        || (holds && holds.indexOf(shows) < 0)) { reload(v); return; }
     if (document.querySelector('.card.is-edited') === null) { away(); return; }
     reload(v);
     var banner = document.getElementById('herald-banner');
@@ -3385,11 +3388,12 @@ def main():
         print("herald: also refreshed its page in booklet '%s'" % book)
 
 
-def write_page(page_path, ver_path, page, version, shows=None):
+def write_page(page_path, ver_path, page, version, shows=None, holds=None):
     """Write a page and then its version marker; whether the page existed.
     `shows`, for a booklet's own page, is the href of the page of the file it
-    shows now, said in the marker so an open tab showing another file can
-    tell."""
+    shows now, and `holds` the hrefs of the pages of every file it holds,
+    said in the marker so an open tab showing another file can tell, and
+    tell whether that file is still in it."""
     existed = os.path.exists(page_path)
     with open(page_path, "w", encoding="utf-8") as fh:
         fh.write(page)
@@ -3397,7 +3401,7 @@ def write_page(page_path, ver_path, page, version, shows=None):
     # itself has not been rewritten to yet.
     with open(ver_path, "w", encoding="utf-8") as fh:
         fh.write("heraldVersion(%s);\n" % ", ".join(
-            json.dumps(v) for v in (version, shows) if v is not None))
+            json.dumps(v) for v in (version, shows, holds) if v is not None))
     return existed
 
 
@@ -3499,7 +3503,8 @@ def write_book_page(channel, title, path, notes_md, paths, entries, front=False)
                                 ver_url=page_href(ver_path), poll_ms=POLL_MS, assets=assets,
                                 nav=book_nav(title, entries, path, shows), links=resolve)
     assets.prune()
-    return version, write_page(page_path, ver_path, page, version, shows and shows[0])
+    return version, write_page(page_path, ver_path, page, version, shows and shows[0],
+                               [page_href(pages[p]) for p in paths] if front else None)
 
 
 def write_front(channel, title, paths, entries, texts):
@@ -3515,6 +3520,35 @@ def write_front(channel, title, paths, entries, texts):
                                                entries, front=True)
     write_state(book_record_path(channel), {"title": title, "paths": paths, "entries": entries})
     return version, existed
+
+
+DEPARTED_PAGE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>%(title)s</title>
+<script>location.replace(%(js)s + location.hash);</script>
+</head>
+<body>
+<p>This file is no longer in the booklet. <a href="%(href)s">Go to %(title)s</a>.</p>
+</body>
+</html>
+"""
+
+
+def write_departed(channel, title, path):
+    """A file that has left the booklet `channel`: its page there, if any,
+    becomes a step to the booklet's own page, its marker rewritten, so a tab
+    on it goes there rather than keep a sidebar that is no longer true. It
+    ages out on its own; its copied images go now."""
+    page_path, ver_path, _ = channel_paths(member_channel(channel, path))
+    if not os.path.exists(page_path):
+        return
+    href = page_href(channel_paths(channel)[0])
+    page = DEPARTED_PAGE % {"title": esc(title), "js": json.dumps(href), "href": esc(href)}
+    write_page(page_path, ver_path, page, hashlib.sha1(page.encode("utf-8")).hexdigest()[:16])
+    shutil.rmtree(assets_folder(ver_path), ignore_errors=True)
 
 
 def write_booklet(args, title, recursive, channel, force):
@@ -3535,11 +3569,15 @@ def write_booklet(args, title, recursive, channel, force):
 
     channel = channel or book_channel(paths, folder, recursive)
     title = title or booklet_folder_name(paths, folder) or "Booklet"
+    held = book_paths(book_record_path(channel))
     # The sidebar is the same on every page, so every entry comes first.
     entries = booklet_order([book_entry(channel, p, md) for p, md in zip(paths, texts)])
     for path, notes_md in zip(paths, texts):
         write_book_page(channel, title, path, notes_md, paths, entries)
     version, existed = write_front(channel, title, paths, entries, dict(zip(paths, texts)))
+    for path in held:
+        if path not in paths:
+            write_departed(channel, title, path)
     members = ["  %s  <- %s" % (channel_paths(member_channel(channel, e["path"]))[0], e["path"])
                for e in entries]
     return channel_paths(channel)[0], channel_paths(channel)[2], version, existed, members
@@ -3567,7 +3605,8 @@ def refresh_booklets(path, notes_md):
     of the booklet is rendered again, the others from their files as they
     are now, so every sidebar agrees; the booklet's own page too whenever it
     shows this file, the newest. Which files a booklet holds is left as it
-    is. Returns [(booklet channel, its pages now showing this file)]."""
+    is. Returns [(booklet channel, its pages an open tab shows this file
+    on)]."""
     path = os.path.realpath(path)
     try:
         names = sorted(os.listdir(CACHE_DIR))
@@ -3610,7 +3649,10 @@ def refresh_booklets(path, notes_md):
                 write_book_page(channel, title, p, md, paths, new)
         front = write_front(channel, title, paths, new, texts)[0] is not None
         shows = [channel_paths(member_channel(channel, path))[0]]
-        if front and new[0]["path"] == path:
+        # A tab on the booklet's own page shows the file it was loaded with,
+        # and goes to that file's page when another becomes the newest: it
+        # shows this file only when this file already was the newest.
+        if front and old and old[0]["path"] == path:
             shows.append(channel_paths(channel)[0])
         done.append((channel, shows))
     return done
@@ -3622,8 +3664,8 @@ def show(page_path, state_path, version, existed, label, do_open, force_open, me
     shows it. `members` are a booklet's lines for its member pages; for a
     `booklet`, a tab showing any of them is its tab too. `elsewhere` are
     (page, booklet) pairs, each page of a booklet showing the same file (its
-    page there, and the booklet's own page while it is the newest): when no
-    tab shows this page, a tab showing one of those is its tab."""
+    page there, and the booklet's own page when it already was the newest):
+    when no tab shows this page, a tab showing one of those is its tab."""
     state = read_state(state_path)
     believed_open = bool(state.get("window_open")) and existed
 

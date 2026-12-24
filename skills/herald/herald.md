@@ -67,7 +67,9 @@ listing the whole booklet, like the navigation of a documentation site. The
 booklet opens as one tab on its own page, which shows the newest file. A tab
 already open on that page never turns into another file under the reader:
 when another file becomes the newest, the tab moves to the booklet's page of
-the file it was showing, at the same place, its sidebar in the new order.
+the file it was showing, at the same place, its sidebar in the new order. If
+that file has left the booklet, the tab reloads as the booklet's own page
+instead, and a tab on the departed file's page goes there too.
 
 - the sidebar has the booklet's title at the top, then one link per file,
   **newest first**: its title, its date beneath, its first line of prose as the
@@ -109,7 +111,8 @@ open booklet tab stays current; it never adds a file to a booklet or drops
 one. Another file whose dated sections are out of order keeps its page there
 as it was, with a note on stderr, as its own render would refuse it. When no
 tab shows the lone page but a booklet tab shows that file (its page there,
-or the booklet's own page while the file is the newest), `--open` brings
+or the booklet's own page when the file already was the newest before this
+render), `--open` brings
 that tab forward instead of opening a second one; a render that names its
 own page with `--out` or `--channel` opens that page instead.
 Herald keeps which files each booklet holds under `~/.herald`, never beside the
