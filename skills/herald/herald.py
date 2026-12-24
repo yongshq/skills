@@ -2429,15 +2429,14 @@ BLOCK_TAGS = (
 HTML_LINE = re.compile(r"<!--|</[A-Za-z]|<(?:%s)(?:\s|/?>|$)" % BLOCK_TAGS, re.IGNORECASE)
 # Only HTML's own inline tags go: "Press <Enter>" or "HashMap<String>" is
 # prose, shown as written on the file's own page, so it stays. So is a tag
-# name with no closing tag on the line ("<Button>", "List<A>", "Press <b> to
-# bold"): one that has none of its own (VOID_TAGS) goes unpaired, as does a
-# comment.
+# name no later closing tag closes ("<Button>", "List<A>", "Press <b> to
+# bold"), and a closing tag with nothing open to close: one that has none of
+# its own (VOID_TAGS) goes unpaired, as does a comment.
 INLINE_TAGS = (
     "a|abbr|acronym|audio|b|bdi|bdo|big|br|button|canvas|cite|code|data|del|dfn|em|embed|"
     "font|i|img|input|ins|kbd|label|mark|meter|object|picture|progress|q|rp|rt|ruby|s|samp|"
     "select|small|source|span|strike|strong|sub|sup|svg|time|tt|u|var|video|wbr")
 INLINE_TAG = re.compile(r"<!--.*?-->|</?(%s)(?:\s[^<>]*)?/?>" % INLINE_TAGS, re.IGNORECASE)
-CLOSE_TAG = re.compile(r"</(%s)\s*>" % INLINE_TAGS, re.IGNORECASE)
 VOID_TAGS = ("br", "wbr", "img", "input", "embed", "source")
 # A line break reads as a space between the words either side of it.
 BREAK_TAGS = ("br", "wbr")
@@ -2480,23 +2479,34 @@ def summary_line(sections):
 
 def strip_tags(text):
     """A line without its inline HTML tags and comments, outside `code`: a
-    non-void tag only when its closing tag is on the line too."""
+    non-void tag only when a later closing tag of its name closes it, the
+    nearest open one first, so "List<A> and <a>link</a>" keeps its "<A>"."""
     prose, code, last = [], [], 0
     for m in markdown._CODE_SPAN.finditer(text):
         prose.append(text[last:m.start()])
         code.append(m.group(0))
         last = m.end()
     prose.append(text[last:])
-    closed = {name.lower() for part in prose for name in CLOSE_TAG.findall(part)}
+    tags = [(i, m) for i, part in enumerate(prose) for m in INLINE_TAG.finditer(part)]
+    paired, opened = set(), {}
+    for i, m in tags:
+        name = (m.group(1) or "").lower()
+        if not name or name in VOID_TAGS:
+            continue
+        if not m.group(0).startswith("</"):
+            opened.setdefault(name, []).append((i, m.start()))
+        elif opened.get(name):
+            paired.update((opened[name].pop(), (i, m.start())))
 
-    def drop(m):
+    def drop(i, m):
         name = (m.group(1) or "").lower()
         if name in BREAK_TAGS:
             return " "
-        if not name or name in VOID_TAGS or name in closed:
+        if not name or name in VOID_TAGS or (i, m.start()) in paired:
             return ""
         return m.group(0)
-    prose = [re.sub(" {2,}", " ", INLINE_TAG.sub(drop, part)) for part in prose]
+    prose = [re.sub(" {2,}", " ", INLINE_TAG.sub(lambda m: drop(i, m), part))
+             for i, part in enumerate(prose)]
     return "".join(p + c for p, c in zip(prose, code + [""]))
 
 

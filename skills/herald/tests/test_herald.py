@@ -1387,8 +1387,19 @@ class Booklet(unittest.TestCase):
                       # So is a tag name with no closing tag on the line.
                       "Return List<A> or Foo<S> or Bar<B> from it.",
                       "Wrap it in a <Button> or a <Select> and return Promise<Data>.",
-                      "Press <b> to bold and <s> to strike."):
-            self.assertEqual(summary("# T\n\n%s\n" % prose), prose)
+                      "Press <b> to bold and <s> to strike.",
+                      # A tag goes only with the later closing tag that closes it.
+                      ("See <a href=\"x\">docs</a> for List<A>.", "See docs for List<A>."),
+                      ("List<A> and <a>link</a>", "List<A> and link"),
+                      ("<b>x</b> and Bar<B>", "x and Bar<B>"),
+                      ("Return List<A>, see <a href=\"x\">docs</a>.", "Return List<A>, see docs."),
+                      ("Map<K, V> and <s>gone</s> and List<S>", "Map<K, V> and gone and List<S>"),
+                      ("Press <b> to bold and <s> to strike. <b>Status:</b> shipped",
+                       "Press <b> to bold and <s> to strike. Status: shipped"),
+                      ("<i>a <i>b</i> c</i> d", "a b c d"),
+                      ("Close </b> before <b>bold</b>", "Close </b> before bold")):
+            prose, want = prose if isinstance(prose, tuple) else (prose, prose)
+            self.assertEqual(summary("# T\n\n%s\n" % prose), want, prose)
         # A line break is a space between the words either side of it.
         self.assertEqual(summary("# T\n\nLine one<br>line two\n"), "Line one line two")
         self.assertEqual(summary("# T\n\nLine one <wbr> line two\n"), "Line one line two")
