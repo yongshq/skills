@@ -1,6 +1,6 @@
 ---
 name: herald
-description: Put agent output in front of the user as a styled local HTML page in their browser, rendered from a markdown file (or a JSON block list), with a floating timeline of the file's dated sections, editable draft boxes with copy buttons, facts, stat tiles, before and after images, and video. Re-rendering refreshes the already-open tab instead of opening a new one. Use when the user says "herald this", "herald it", "open the herald page for this", "/herald", "show me", "open that in the browser", when you have written drafts they will paste elsewhere, or when a plan or writeup is long enough that scrolling the terminal for it would be awkward.
+description: Put agent output in front of the user as a styled local HTML page in their browser, rendered from a markdown file (or a JSON block list), with a floating timeline of the file's dated sections, editable draft boxes with copy buttons, facts, stat tiles, before and after images, and video. Re-rendering refreshes the already-open tab instead of opening a new one. Several files or a folder render as a booklet: a contents page, newest first, linking to each file's page. Use when the user says "herald this", "herald it", "open the herald page for this", "/herald", "show me", "open that in the browser", "herald these", "herald this folder", "herald X's reports", when you have written drafts they will paste elsewhere, or when a plan or writeup is long enough that scrolling the terminal for it would be awkward.
 user-invocable: true
 allowed-tools:
   - Read
@@ -25,7 +25,13 @@ tracked in, per the method): `$ARGUMENTS`
 ```sh
 python3 ~/.claude/skills/herald/herald.py <file.md>          # render
 python3 ~/.claude/skills/herald/herald.py <file.md> --open   # render and show it
+python3 ~/.claude/skills/herald/herald.py a.md b.md --open   # a booklet of several files
+python3 ~/.claude/skills/herald/herald.py <folder> --open    # a folder's booklet
 ```
+
+"Herald these", "herald this folder" or "herald X's reports" is a booklet: pick
+the files that answer it and pass them all (or the folder) in one run, with
+`--title` when the folder name would not say what they are.
 
 Pass `--open` only when the user asked to see the page ("herald this", "herald
 it", "open the herald page for this", "the herald html page" or "herald

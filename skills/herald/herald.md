@@ -14,7 +14,8 @@ floating **timeline** of their dated sections.
 
 Apply this when the user says "herald this", "herald it", "open the herald page
 for this", "show me", "open that in the browser", or asks to see the plan,
-status, log or a draft as a page.
+status, log or a draft as a page. For several files at once ("herald these",
+"herald this folder", "herald X's reports"), make a booklet (below).
 
 Without being asked, two things earn a page:
 
@@ -56,6 +57,30 @@ Update the file in place each time. The page is keyed to the file's absolute
 path, so one file is one page and one tab; a copy under a new name is a new
 page and a new tab.
 
+### Several files: a booklet
+
+When the user wants several files at once ("herald these", "herald this
+folder", "herald X's reports"), pass every file, or the folder, in one run. You
+pick the files: the ones named, or the ones that answer the request. The result
+is a **booklet**, one tab on a contents page:
+
+- one row per file, **newest first**: its date, title, first line of prose, and
+  a link to its page;
+- the date is the file's first dated heading, else a `date:` in its
+  frontmatter, else the file's modified time (shown fainter);
+- the title is its `# ` heading, else its file name;
+- each row opens that file's normal page, which carries a **Back to contents**
+  link, and a link from one file to another in the booklet (`./x.md`,
+  `../y/report.md`, an absolute path) goes to that file's page, not the raw
+  Markdown. A link to a Markdown file outside the booklet stays as it is.
+
+A folder takes the `.md` files directly in it; `--recursive` takes its
+subfolders' too. `--title` names the contents page (default: the folder's
+name). The contents page is keyed to the folder, or to the set of files, so
+herald the same set again and the same tab refreshes. Each file's page is the
+same page a lone render of that file gives, so there is never a second copy of
+it. One file on its own is never a booklet.
+
 ## Run it
 
 The renderer is `herald.py` in the folder that holds this file (the skill
@@ -64,10 +89,13 @@ folder). It needs Python 3.9 or newer and nothing else.
 ```
 python3 <skill folder>/herald.py <file.md>            # render a Markdown file
 python3 <skill folder>/herald.py <file.md> --open     # and show it
+python3 <skill folder>/herald.py a.md b.md c.md --open           # a booklet
+python3 <skill folder>/herald.py <folder> --title "Reports" --open  # a folder's booklet
 python3 <skill folder>/herald.py payload.json --open  # a JSON payload
 ```
 
-It prints the page's path, then one line saying what happened:
+It prints the page's path (a booklet's contents page, then each file's page),
+then one line saying what happened:
 
 - `written, not opened`: the page exists; nothing was shown.
 - `updated in place; the open tab refreshes within ~2s`: a tab is showing it.
@@ -102,6 +130,8 @@ stealing focus mid-thought does.
 | The user closed the tab and wants it back | `--force-open` |
 | A page that should live at a path of its own | `--out PATH` |
 | A file whose name does not end in `.md` | `--from FILE` |
+| A booklet's contents title | `--title T` |
+| A folder's booklet, its subfolders included | `--recursive` |
 | Two pages from one session at once (JSON only) | `--channel <name>` |
 | Migrating an old JSON page into Markdown | `--extract PAGE` |
 | Which browser opens pages, and why | `--which-browser` |
@@ -172,7 +202,9 @@ disk, so if you need the final wording, ask the user to paste it back.
 
 Everything is under `~/.herald` (`HERALD_HOME` moves it): pages in
 `~/.herald/pages/<channel>.html`, beside a `.ver.js` version marker, a
-`.state.json` and an `.assets/` folder of copied images and videos. A page not
+`.state.json` and an `.assets/` folder of copied images and videos; a booklet's
+contents page is `~/.herald/pages/book-<name>-<hash>.html`. Nothing is written
+beside the source files. A page not
 rewritten for 14 days is deleted whole, checked on every render.
 `~/.herald/config.json` holds the browser choice.
 

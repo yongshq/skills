@@ -1050,6 +1050,235 @@ Hi again
 """
 
 
+class Booklet(unittest.TestCase):
+    """Several files, or a folder: a contents page newest first, and each
+    file's own page with a link back and links between them."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="herald-book-")
+        self.home = os.path.join(self.dir, "home")
+        self.src = os.path.join(self.dir, "reports")
+        os.makedirs(os.path.join(self.src, "older"))
+        self.write("latest.md", "# Weekly report, 2026-12-20\n\n**Status:** READY\n\n"
+                   "Ledger reconciled. See [last week](./week.md), the [audit](older/audit.md#findings),\n"
+                   "[the same by path](%s) and [one outside](../outside.md).\n\n"
+                   "## 2026-12-20 Reconciled\n\nDone.\n"
+                   % os.path.join(self.src, "older", "audit.md"))
+        self.write("week.md", "# Weekly report\n\n```text\nnot a summary\n```\n\n"
+                   "Quiet week.\nSecond line of it.\n\n## 2026-12-13 10:30 Refund\n\n"
+                   "Back to [the newer one](latest.md).\n")
+        self.write("same-day.md", "# Same day, earlier\n\nEarlier.\n\n## 2026-12-13 09:00 Morning\n\nx\n")
+        self.write("older/audit.md", "---\ntitle: Year-end audit\ndate: 2026-11-30\n---\n\n"
+                   "- a list is not a summary\n\n### A heading is not either\n\n"
+                   "The audit found **drift** in [three](../week.md) places.\n\n## Findings\n\n"
+                   "Up to [the latest](../latest.md).\n")
+        self.write("loose.md", "No heading and no date, just notes.\n")
+        stamp = datetime.datetime(2026, 12, 22, 9, 0).timestamp()
+        os.utime(os.path.join(self.src, "loose.md"), (stamp, stamp))
+        with open(os.path.join(self.dir, "outside.md"), "w", encoding="utf-8") as fh:
+            fh.write("# Outside\n")
+
+    def tearDown(self):
+        shutil.rmtree(self.dir)
+
+    def write(self, name, text):
+        with open(os.path.join(self.src, name), "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def path(self, name):
+        return os.path.realpath(os.path.join(self.src, name))
+
+    def run_herald(self, *args):
+        env = dict(os.environ, HOME=self.dir, HERALD_HOME=self.home, CLAUDE_CODE_SESSION_ID="test")
+        for name in ("HERALD_TICKET_URL", "HERALD_BROWSER", "HERALD_DEBUG_PORT"):
+            env.pop(name, None)
+        return subprocess.run([sys.executable, os.path.join(SKILL, "herald.py")] + list(args),
+                              capture_output=True, text=True, env=env)
+
+    def read(self, path):
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+
+    def member(self, name):
+        return os.path.join(self.home, "pages", herald.md_channel(self.path(name)) + ".html")
+
+    def contents_rows(self, page):
+        return re.findall(r'<a class="book-row" href="([^"]+)" title="([^"]+)">'
+                          r'<span class="book-date([^"]*)" title="[^"]*">([^<]*)</span>'
+                          r'<span class="book-title">([^<]*)</span>'
+                          r'(?:<span class="book-sum">([^<]*)</span>)?', page)
+
+    def test_a_folder_lists_its_files_newest_first(self):
+        res = self.run_herald(self.src, "--recursive")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        contents = res.stdout.splitlines()[0]
+        self.assertRegex(os.path.basename(contents), r"^book-reports-[0-9a-f]{8}\.html$")
+        page = self.read(contents)
+        self.assertIn("<h1>reports</h1>", page)
+        self.assertIn("<p>5 files</p>", page)
+        rows = self.contents_rows(page)
+        self.assertEqual([r[1] for r in rows], [self.path(n) for n in (
+            "loose.md", "latest.md", "week.md", "same-day.md", "older/audit.md")])
+        # A time on the same day breaks the tie: 10:30 before 09:00.
+        self.assertEqual([r[3] for r in rows],
+                         ["2026-12-22", "2026-12-20", "2026-12-13", "2026-12-13", "2026-11-30"])
+        # Each row links to the file's own page, beside the contents.
+        self.assertEqual([r[0] for r in rows], [os.path.basename(self.member(n)) for n in (
+            "loose.md", "latest.md", "week.md", "same-day.md", "older/audit.md")])
+        for name in ("loose.md", "latest.md", "week.md", "same-day.md", "older/audit.md"):
+            self.assertTrue(os.path.isfile(self.member(name)), name)
+            self.assertIn(self.member(name), res.stdout)
+
+    def test_titles_summaries_and_dates(self):
+        rows = {r[1]: r for r in self.contents_rows(self.read(
+            self.run_herald(self.src, "--recursive").stdout.splitlines()[0]))}
+        # (title, summary, date, from mtime)
+        want = {
+            "latest.md": ("Weekly report, 2026-12-20",
+                          "Ledger reconciled. See last week, the audit,", "2026-12-20", False),
+            "week.md": ("Weekly report", "Quiet week.", "2026-12-13", False),
+            "older/audit.md": ("Year-end audit", "The audit found drift in three places.",
+                               "2026-11-30", False),
+            "loose.md": ("loose", "No heading and no date, just notes.", "2026-12-22", True),
+        }
+        for name, (title, summary, date, mtime) in want.items():
+            row = rows[self.path(name)]
+            self.assertEqual((row[4], html.unescape(row[5]), row[3], "from-mtime" in row[2]),
+                             (title, summary, date, mtime), name)
+
+    def test_entry_dates_prefer_a_dated_heading_then_frontmatter_then_mtime(self):
+        path = self.path("week.md")
+        entry = herald.booklet_entry(path, "---\ndate: 2026-01-02 08:15\n---\n# T\n\n"
+                                           "## Undated\n\n## 2026-03-04 Dated\n")
+        self.assertEqual((entry["date"], entry["time"], entry["mtime"]), ("2026-03-04", None, False))
+        entry = herald.booklet_entry(path, "---\ndate: 2026-01-02 08:15\n---\n# T\n\nx\n")
+        self.assertEqual((entry["date"], entry["time"], entry["mtime"]), ("2026-01-02", "08:15", False))
+        entry = herald.booklet_entry(path, "# Title 2026-05-06\n\n## 2026-03-04 Later\n")
+        self.assertEqual(entry["date"], "2026-05-06")
+        entry = herald.booklet_entry(path, "plain\n")
+        self.assertTrue(entry["mtime"])
+        self.assertEqual(entry["title"], "week")
+
+    def test_links_inside_the_booklet_go_to_pages_others_stay(self):
+        self.run_herald(self.src, "--recursive")
+        latest = self.read(self.member("latest.md"))
+        audit = os.path.basename(self.member("older/audit.md"))
+        self.assertIn('<a href="%s">last week</a>' % os.path.basename(self.member("week.md")), latest)
+        self.assertIn('<a href="%s#findings">audit</a>' % audit, latest)
+        self.assertIn('<a href="%s">the same by path</a>' % audit, latest)
+        # Outside the booklet: as a lone page renders it.
+        self.assertIn('<a href="../outside.md" target="_blank" rel="noopener noreferrer">'
+                      'one outside</a>', latest)
+        self.assertNotIn('href="./week.md"', latest)
+        self.assertIn('<a href="%s">the latest</a>' % os.path.basename(self.member("latest.md")),
+                      self.read(self.member("older/audit.md")))
+        self.assertIn('<a href="%s">the newer one</a>' % os.path.basename(self.member("latest.md")),
+                      self.read(self.member("week.md")))
+
+    def test_a_file_left_out_of_the_set_is_linked_as_before(self):
+        res = self.run_herald(self.path("latest.md"), self.path("week.md"))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        latest = self.read(self.member("latest.md"))
+        self.assertIn('<a href="%s">last week</a>' % os.path.basename(self.member("week.md")), latest)
+        # audit.md is not in this set: its bare relative link stays text and
+        # its absolute one stays a link to the raw file, as on a lone page.
+        self.assertIn("[audit](older/audit.md#findings)", latest)
+        self.assertIn('<a href="%s" target="_blank" rel="noopener noreferrer">the same by path</a>'
+                      % os.path.join(self.src, "older", "audit.md"), latest)
+        self.assertFalse(os.path.exists(self.member("older/audit.md")))
+
+    def test_each_page_links_back_to_the_contents(self):
+        contents = self.run_herald(self.src).stdout.splitlines()[0]
+        back = '<nav class="book-back"><a href="%s">&larr; Back to contents</a></nav>' % (
+            os.path.basename(contents))
+        for name in ("latest.md", "week.md", "same-day.md", "loose.md"):
+            self.assertIn(back, self.read(self.member(name)), name)
+        # Not recursive: the subfolder's file is not in it.
+        self.assertFalse(os.path.exists(self.member("older/audit.md")))
+        self.assertIn("<p>4 files</p>", self.read(contents))
+
+    def test_a_member_page_is_its_lone_page_plus_the_back_link(self):
+        alone = self.run_herald(self.path("same-day.md"))
+        self.assertEqual(alone.returncode, 0, alone.stderr)
+        page_path = alone.stdout.splitlines()[0]
+        lone = self.read(page_path)
+        self.assertNotIn("book-back", lone)
+        self.run_herald(self.path("same-day.md"), self.path("loose.md"))
+        booked = self.read(page_path)
+        self.assertIn("Back to contents", booked)
+        stripped = re.sub(r'<nav class="book-back">.*?</nav>\n?', "", booked).replace(
+            herald.BOOK_BACK_CSS, "")
+        self.assertEqual(unstamped(stripped), unstamped(lone))
+
+    def test_one_file_keeps_its_page_and_takes_no_booklet_flags(self):
+        res = self.run_herald(self.path("week.md"), "--title", "X")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("for a booklet", res.stderr)
+        res = self.run_herald(self.path("week.md"))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.stdout.splitlines()[0], self.member("week.md"))
+        self.assertEqual(len(res.stdout.splitlines()), 2)
+        self.assertFalse(glob_pages(self.home, "book-*"))
+
+    def test_the_same_set_is_the_same_contents_page_and_it_reloads(self):
+        a = self.run_herald(self.path("week.md"), self.path("loose.md"), "--title", "Two")
+        b = self.run_herald(os.path.relpath(self.path("loose.md")), self.path("week.md"))
+        self.assertEqual(a.stdout.splitlines()[0], b.stdout.splitlines()[0])
+        self.assertNotEqual(a.stdout.splitlines()[0],
+                            self.run_herald(self.src).stdout.splitlines()[0])
+        self.assertNotEqual(self.run_herald(self.src).stdout.splitlines()[0],
+                            self.run_herald(self.src, "--recursive").stdout.splitlines()[0])
+        contents = a.stdout.splitlines()[0]
+        page = self.read(contents)
+        self.assertIn("<h1>reports</h1>", page)  # b had no --title
+        ver = re.search(r'verUrl: "([^"]+)", pollMs: 1500', page).group(1)
+        version = re.search(r'version: "([0-9a-f]{16})"', page).group(1)
+        self.assertEqual(self.read(os.path.join(os.path.dirname(contents), ver)),
+                         'heraldVersion("%s");\n' % version)
+        self.assertIn("<title>Two</title>", self.read(self.run_herald(
+            self.path("week.md"), self.path("loose.md"), "--title", "Two").stdout.splitlines()[0]))
+
+    def test_nothing_is_written_beside_the_sources(self):
+        def listing():
+            # The sources' folder, not HOME: Python on macOS keeps its own
+            # cache under HOME/Library.
+            return sorted(os.path.relpath(os.path.join(d, f), self.src)
+                          for d, dirs, files in os.walk(self.src) for f in dirs + files)
+        png(os.path.join(self.src, "shot.png"), 2, 2)
+        before = listing()
+        with open(os.path.join(self.src, "week.md"), "a", encoding="utf-8") as fh:
+            fh.write("\n![s](shot.png)\n")
+        res = self.run_herald(self.src, "--recursive")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(listing(), before)
+        self.assertRegex(self.read(self.member("week.md")),
+                         r'src="md-week-[0-9a-f]{8}\.assets/[^"]+shot\.png\?v=')
+
+    def test_refusals_write_nothing(self):
+        self.write("bad.md", "# Bad\n\n## 2026-12-20 New\n\n## 2026-12-01 Old\n\n## 2026-12-10 Mid\n")
+        res = self.run_herald(self.src)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("out of order", res.stderr)
+        self.assertFalse(glob_pages(self.home, "*"))
+        self.assertEqual(self.run_herald(self.src, "--force").returncode, 0)
+        res = self.run_herald(self.path("week.md"), os.path.join(self.dir, "plan.json"))
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("takes Markdown files", res.stderr)
+        empty = os.path.join(self.dir, "empty")
+        os.makedirs(empty)
+        res = self.run_herald(empty)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("no Markdown files", res.stderr)
+        res = self.run_herald(self.src, "--out", os.path.join(self.dir, "x.html"))
+        self.assertIn("take one file", res.stderr)
+
+
+def glob_pages(home, pattern):
+    return [n for n in os.listdir(os.path.join(home, "pages"))
+            if re.fullmatch(pattern.replace("*", ".*"), n)] if os.path.isdir(
+                os.path.join(home, "pages")) else []
+
+
 class SectionOrder(unittest.TestCase):
     """--from refuses notes whose dated sections are not oldest first, unless
     --force; a wrong order shows at render time, not on the page."""

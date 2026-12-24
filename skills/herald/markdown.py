@@ -58,6 +58,12 @@ VIDEO_EXTS = (".mp4", ".webm", ".mov")
 # not copy, or {"src", "width", "height"}. Without one, a path is used as is.
 _MEDIA = [None]
 
+# Where a link to another page goes: a booklet sets a resolver for each member
+# page, handed the path as written (unescaped, no scheme). It returns the
+# href of the rendered page for a file in the booklet, else None, and the link
+# then renders as it always does.
+_LINKS = [None]
+
 
 @contextlib.contextmanager
 def media(resolver):
@@ -66,6 +72,15 @@ def media(resolver):
         yield
     finally:
         _MEDIA[0] = saved
+
+
+@contextlib.contextmanager
+def links(resolver):
+    saved, _LINKS[0] = _LINKS[0], resolver
+    try:
+        yield
+    finally:
+        _LINKS[0] = saved
 
 
 def media_kind(path):
@@ -170,6 +185,12 @@ def inline(text):
 
     def link(match):
         label, href = match.group(1), match.group(2)
+        # A page in the same booklet opens in this tab, as the rendered page.
+        page = (_LINKS[0](html.unescape(href))
+                if _LINKS[0] is not None and not _ANY_SCHEME.match(href) else None)
+        if page:
+            return '<a href="%s">%s</a>' % (html.escape(page, quote=True),
+                                             label or html.escape(href, quote=False))
         if not _SAFE_SCHEME.match(href):
             return match.group(0)
         return '<a href="%s" target="_blank" rel="noopener noreferrer">%s</a>' % (

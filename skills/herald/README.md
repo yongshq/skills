@@ -24,6 +24,8 @@ a new tab opening. A JSON block list works too, for quick one-off pages.
 
 ```sh
 python3 skills/herald/herald.py notes.md [--open | --force-open] [--out PATH] [--force]
+python3 skills/herald/herald.py a.md b.md ... [--title T] [--open | --force-open] [--force]
+python3 skills/herald/herald.py FOLDER [--recursive] [--title T] [--open | --force-open] [--force]
 python3 skills/herald/herald.py payload.json [--open] [--channel NAME] [--out PATH]
 python3 skills/herald/herald.py --which-browser
 python3 skills/herald/herald.py --install-extension [PATH]
@@ -64,6 +66,14 @@ whether the debug port answers.
   (only by extension: png jpg jpeg gif webp avif svg mp4 webm mov), again only
   when they change; anything else is never copied. Pages untouched for 14 days
   are pruned on every render. Web images are shown as links, never loaded.
+- **Booklets.** Several Markdown files, or a folder of them (`--recursive` for
+  its subfolders), render as a contents page
+  `~/.herald/pages/book-<name>-<hash>.html`, keyed by the folder or the sorted
+  set of absolute paths. One row per file, newest first: date (first dated
+  heading, else frontmatter `date:`, else mtime), title (`# ` heading, else
+  file name), first line of prose. Each file renders to its usual
+  `md-<name>-<hash>.html` page plus a "Back to contents" link, and links
+  between files in the set point at their pages. One file is never a booklet.
 - **Hot reload.** Each render writes a `<page>.ver.js` marker after the page;
   an open tab loads it as a script every 1.5 s and reloads on a new version,
   unless a draft box has been edited, in which case it offers the reload.
