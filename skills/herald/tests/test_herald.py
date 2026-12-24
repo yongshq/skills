@@ -33,6 +33,25 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 SKILL = os.path.dirname(HERE)
+
+# A test run never writes the real home: HOME and HERALD_HOME point into a
+# scratch folder for the whole run. herald reads HERALD_HOME at import, so this
+# comes first, and every subprocess inherits it.
+SCRATCH_HOME = tempfile.mkdtemp(prefix="herald-test-home-")
+SAVED_ENV = {name: os.environ.get(name) for name in ("HOME", "HERALD_HOME")}
+os.environ["HOME"] = SCRATCH_HOME
+os.environ["HERALD_HOME"] = os.path.join(SCRATCH_HOME, ".herald")
+
+
+def tearDownModule():
+    for name, value in SAVED_ENV.items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
+    shutil.rmtree(SCRATCH_HOME, ignore_errors=True)
+
+
 sys.path.insert(0, SKILL)
 import extract  # noqa: E402
 import herald  # noqa: E402
