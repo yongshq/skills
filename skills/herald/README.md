@@ -69,11 +69,19 @@ whether the debug port answers.
 - **Booklets.** Several Markdown files, or a folder of them (`--recursive` for
   its subfolders), render as a contents page
   `~/.herald/pages/book-<name>-<hash>.html`, keyed by the folder or the sorted
-  set of absolute paths. One row per file, newest first: date (first dated
-  heading, else frontmatter `date:`, else mtime), title (`# ` heading, else
-  file name), first line of prose. Each file renders to its usual
-  `md-<name>-<hash>.html` page plus a "Back to contents" link, and links
-  between files in the set point at their pages. One file is never a booklet.
+  set of absolute paths. One row per file, newest first: date (a date in the
+  `# ` heading, else the newest dated section, else frontmatter `date:`, else
+  mtime), title (`# ` heading, else frontmatter `title:`, else file name),
+  first line of prose (raw HTML lines skipped). Each file renders to a page of
+  its own in this booklet, `book-<name>-<hash>--<file>-<hash>.html`: its lone
+  page plus a "Back to contents" link, with links between files in the set
+  pointing at this booklet's pages. A file in two booklets has a page in each.
+  A lone render of a file keeps writing its usual `md-<name>-<hash>.html`,
+  unchanged, and also refreshes its page and contents row in every booklet
+  that holds it (recorded in `book-<name>-<hash>.book.json` under
+  `~/.herald/pages`, never beside the sources). `--open` counts a tab on any of
+  the booklet's pages as its tab. A folder's non-UTF-8 file is skipped with a
+  note. One file is never a booklet.
 - **Hot reload.** Each render writes a `<page>.ver.js` marker after the page;
   an open tab loads it as a script every 1.5 s and reloads on a new version,
   unless a draft box has been edited, in which case it offers the reload.

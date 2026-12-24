@@ -18,4 +18,6 @@ apply the relevant method file when its trigger matches. Currently available:
   `python3 skills/herald/herald.py <file.md>` (add `--open` when they asked to
   see it; "herald this" always asks to see it). It renders one consistent HTML
   page with a timeline of the file's dated sections and refreshes the
-  already-open tab on re-render. Never hand-write the HTML.
+  already-open tab on re-render. Several files or a folder render as a booklet
+  ("herald these", "herald this folder", "herald X's reports"): pass them all
+  in one run. Never hand-write the HTML.

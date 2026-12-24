@@ -2377,9 +2377,10 @@ def _build_notes(md, name, ver_url, poll_ms, back_to=None):
 
 # ---- booklets ---------------------------------------------------------------
 # Several Markdown files (or a folder of them) as one booklet: a contents page,
-# newest first, linking to each file's own page. Each member page is the page
-# that file always renders to, plus a link back to the contents and links to
-# the other members pointing at their pages instead of the raw Markdown.
+# newest first, linking to the booklet's own page of each file: the page that
+# file renders to alone, plus a link back to this booklet's contents and links
+# to the other members pointing at this booklet's pages instead of the raw
+# Markdown. A lone render of a member refreshes those pages too.
 
 BOOK_BACK_CSS = """
   .book-back { margin: 0 0 12px; font-size: 13px; }
@@ -2415,11 +2416,16 @@ BOOK_CSS = """
 """
 
 MD_EXTS = (".md", ".markdown")
+# A line that opens with an HTML tag, "<details>" or "</div>": markup, not prose.
+HTML_LINE = re.compile(r"</?[A-Za-z][A-Za-z0-9-]*(?:\s|/?>|$)")
+# A member page's channel is its booklet's, this, then the file's own name and
+# hash: each booklet has its own copy of each file's page.
+MEMBER_SEP = "--"
 
 
 def summary_line(sections):
     """The first line of the first paragraph, as plain text: not a heading,
-    list, table, quote, rule, picture or anything inside a fence."""
+    list, table, quote, rule, picture, raw HTML or anything inside a fence."""
     for sec in sections:
         for part in sec["parts"]:
             if part[0] != "md":
@@ -2437,7 +2443,7 @@ def summary_line(sections):
                 text = line.strip()
                 if (not text or text.startswith(("|", ">")) or markdown._HEADING.match(text)
                         or markdown._LI.match(line) or markdown._HR.match(line)
-                        or markdown._IMAGE.fullmatch(text)):
+                        or markdown._IMAGE.fullmatch(text) or HTML_LINE.match(text)):
                     continue
                 # Every link reads as its words here, whatever its target.
                 text = markdown._IMAGE.sub(lambda m: m.group(1), text)
@@ -2448,17 +2454,21 @@ def summary_line(sections):
 
 def booklet_entry(path, md):
     """What the contents page says of one file: {path, title, summary, date,
-    time, mtime}. The date is the first dated heading's, else the
-    frontmatter's, else the file's modified time (mtime is then True)."""
+    time, mtime}. The date is the "# " heading's, else the newest dated
+    section's (a living file's latest entry, whichever way its sections run),
+    else the frontmatter's, else the file's modified time (mtime is then
+    True)."""
     with contextlib.redirect_stderr(io.StringIO()):
         heading, meta, _, sections = _parse_notes(md)
     title = heading or meta.get("title") or os.path.splitext(os.path.basename(path))[0]
-    date = when = None
-    for text in [heading] + [sec["heading"] for sec in sections[1:]]:
-        date = text and heading_date(text)[0]
-        if date:
-            when = heading_time(text, date)
-            break
+    date = heading and heading_date(heading)[0]
+    when = date and heading_time(heading, date)
+    if not date:
+        dated = [(sec["date"], heading_time(sec["heading"], sec["date"]) or "")
+                 for sec in sections[1:] if sec["date"]]
+        if dated:
+            date, when = max(dated)
+            when = when or None
     if not date and meta.get("date"):
         date = extract.event_date(meta["date"])
         when = date and heading_time(meta["date"], date)
@@ -2535,6 +2545,12 @@ def book_channel(paths, folder=None, recursive=False):
                            hashlib.sha1(key.encode("utf-8")).hexdigest()[:8])
 
 
+def member_channel(book, path):
+    """A file's page in one booklet: under that booklet's channel, so the
+    same file in two booklets is two pages, each with its own way back."""
+    return book + MEMBER_SEP + md_channel(path)[len("md-"):]
+
+
 def booklet_folder_name(paths, folder=None):
     """The name of the folder the booklet is, or that its files share."""
     if folder is None:
@@ -2547,8 +2563,9 @@ def booklet_folder_name(paths, folder=None):
 def booklet_files(args, recursive=False):
     """The Markdown files a booklet holds, as absolute real paths in the
     order named: a folder stands for the files in it (and in its subfolders,
-    with `recursive`). Exits on a file it cannot take."""
-    paths = []
+    with `recursive`). Exits on a file it cannot take. Returns (paths, the
+    ones a folder brought in rather than named)."""
+    paths, from_folder = [], set()
     for arg in args:
         if os.path.isdir(arg):
             pattern = os.path.join(glob.escape(arg), "**", "*") if recursive else os.path.join(
@@ -2559,6 +2576,7 @@ def booklet_files(args, recursive=False):
                 sys.exit("herald: no Markdown files in %s%s" % (arg, "" if recursive else
                                                                  " (--recursive reaches into its folders)"))
             paths.extend(found)
+            from_folder.update(map(os.path.realpath, found))
         elif not arg.lower().endswith(MD_EXTS):
             sys.exit("herald: a booklet takes Markdown files and folders, not %s" % arg)
         elif not os.path.isfile(arg):
@@ -2570,7 +2588,8 @@ def booklet_files(args, recursive=False):
         if p not in seen:
             seen.add(p)
             out.append(p)
-    return out
+    named = {os.path.realpath(a) for a in args if not os.path.isdir(a)}
+    return out, from_folder - named
 
 
 def channel_paths(channel):
@@ -2633,7 +2652,8 @@ def prune():
                 continue
         except OSError:
             continue
-        for path in (page, page[:-5] + ".ver.js", page[:-5] + ".state.json"):
+        for path in (page, page[:-5] + ".ver.js", page[:-5] + ".state.json",
+                     page[:-5] + ".book.json"):
             try:
                 os.remove(path)
             except OSError:
@@ -2865,6 +2885,26 @@ def find_tab(targets, path):
                  and url_key(t.get("url", "")) == want), None)
 
 
+def find_book_tab(targets, page_path):
+    """The debug browser's tab for a booklet: the one showing its contents,
+    else one showing any of its member pages (the reader followed a row in
+    the same tab). None when neither is open."""
+    tab = find_tab(targets, page_path)
+    if tab is not None:
+        return tab
+    scheme, host, path = url_key(file_url(page_path))
+    folder, _, name = path.rpartition("/")
+    prefix = folder + "/" + name[:-len(".html")] + MEMBER_SEP
+    for t in targets:
+        if not (isinstance(t, dict) and t.get("type") == "page"):
+            continue
+        key = url_key(t.get("url", ""))
+        if (key[:2] == (scheme, host) and key[2].startswith(prefix)
+                and key[2].endswith(".html") and "/" not in key[2][len(prefix):]):
+            return t
+    return None
+
+
 def tab_is_open(targets, path):
     return find_tab(targets, path) is not None
 
@@ -3058,7 +3098,7 @@ def main():
             args, title, recursive, channel, force)
         prune()
         show(page_path, state_path, version, existed, "booklet '%s'" % os.path.basename(
-            page_path)[:-5], do_open, force_open, members)
+            page_path)[:-5], do_open, force_open, members, booklet=True)
         return
     if title is not None or recursive:
         sys.exit("herald: --title and --recursive are for a booklet: several files or a folder")
@@ -3114,8 +3154,13 @@ def main():
     assets.prune()
 
     existed = write_page(page_path, ver_path, page, version)
+    # A file that is also in a booklet: that booklet's page of it and its row
+    # on the contents page follow, so a booklet tab never goes stale.
+    books = refresh_booklets(notes, notes_md) if notes is not None else []
     prune()
     show(page_path, state_path, version, existed, label, do_open, force_open)
+    for book in books:
+        print("herald: also refreshed its page in booklet '%s'" % book)
 
 
 def write_page(page_path, ver_path, page, version):
@@ -3130,14 +3175,20 @@ def write_page(page_path, ver_path, page, version):
     return existed
 
 
-def read_notes(path, force):
+def read_notes(path, force, skip_undecodable=False):
     """A Markdown file's text, refused (unless `force`) when its dated
-    sections are out of order."""
+    sections are out of order. A file that is not UTF-8 is refused too, or,
+    with `skip_undecodable`, said so and skipped: None."""
     try:
         with open(path, encoding="utf-8") as fh:
             notes_md = fh.read()
     except OSError as e:
         sys.exit("herald: cannot read %s: %s" % (path, e.strerror or e))
+    except UnicodeDecodeError:
+        if skip_undecodable:
+            warn("skipped %s: not UTF-8" % path)
+            return None
+        sys.exit("herald: cannot read %s: not UTF-8" % path)
     # A section added in the wrong place renders in the wrong place, so
     # say so here rather than on the page. build_notes warns of its own
     # parse problems; this parse stays quiet so they are not said twice.
@@ -3153,62 +3204,118 @@ def read_notes(path, force):
     return notes_md
 
 
+def page_href(target):
+    """A page's href from another page, both under CACHE_DIR."""
+    return urllib.parse.quote(os.path.relpath(target, CACHE_DIR).replace(os.sep, "/"))
+
+
+def book_record_path(channel):
+    """Where a booklet's membership is kept: beside its contents page, under
+    HERALD_HOME, never beside the sources."""
+    return os.path.join(CACHE_DIR, channel + ".book.json")
+
+
+def write_member(channel, path, notes_md, paths):
+    """Render one file's page in the booklet `channel` (of the files
+    `paths`): its lone page plus a link back to this booklet's contents, and
+    links to the other files in it pointing at this booklet's pages of them.
+    Returns its contents entry."""
+    pages = {p: channel_paths(member_channel(channel, p))[0] for p in paths}
+    member_page, member_ver, _ = channel_paths(member_channel(channel, path))
+    base = os.path.dirname(path)
+
+    def resolve(link):
+        target, sep, frag = link.partition("#")
+        target = target.partition("?")[0]
+        if not target.lower().endswith(MD_EXTS):
+            return None
+        try:
+            full = os.path.realpath(os.path.join(
+                base, os.path.expanduser(urllib.parse.unquote(target))))
+        except ValueError:
+            return None
+        return page_href(pages[full]) + sep + frag if full in pages else None
+
+    folder_assets = assets_folder(member_ver)
+    assets = Assets(base, folder_assets, page_href(folder_assets) + "/")
+    page, version = build_notes(notes_md, name=os.path.splitext(os.path.basename(path))[0],
+                                ver_url=page_href(member_ver), poll_ms=POLL_MS, assets=assets,
+                                back=page_href(channel_paths(channel)[0]), links=resolve)
+    assets.prune()
+    write_page(member_page, member_ver, page, version)
+    entry = booklet_entry(path, notes_md)
+    entry["href"] = page_href(member_page)
+    return entry
+
+
+def write_contents(channel, title, paths, entries):
+    """Write a booklet's contents page and the record of what it holds.
+    Returns (contents page path, its version, whether it existed)."""
+    page_path, ver_path, _ = channel_paths(channel)
+    page, version = build_contents(title, booklet_order(entries),
+                                   ver_url=page_href(ver_path), poll_ms=POLL_MS)
+    existed = write_page(page_path, ver_path, page, version)
+    write_state(book_record_path(channel), {"title": title, "paths": paths, "entries": entries})
+    return page_path, version, existed
+
+
 def write_booklet(args, title, recursive, channel, force):
-    """Render a booklet: each file to its own page, as a lone render of it
-    would, plus a link back to the contents, then the contents page.
-    Returns (contents page path, its state path, its version, existed)."""
+    """Render a booklet: each file to its own page in this booklet, its lone
+    page plus a link back to the contents, then the contents page. Returns
+    (contents page path, its state path, its version, existed, the lines
+    naming its member pages)."""
     folder = args[0] if len(args) == 1 else None
-    paths = booklet_files(args, recursive)
+    paths, from_folder = booklet_files(args, recursive)
     # Every file is read and checked before anything is written, so a refusal
-    # leaves no booklet half rewritten.
-    texts = [read_notes(path, force) for path in paths]
+    # leaves no booklet half rewritten. A file a folder brought in that is
+    # not UTF-8 is skipped; one named outright is refused.
+    texts = [read_notes(path, force, skip_undecodable=path in from_folder) for path in paths]
+    paths, texts = [p for p, t in zip(paths, texts) if t is not None], [
+        t for t in texts if t is not None]
+    if not paths:
+        sys.exit("herald: no readable Markdown files in %s" % " ".join(args))
 
     channel = channel or book_channel(paths, folder, recursive)
-    page_path, ver_path, state_path = channel_paths(channel)
-    pages = {path: channel_paths(md_channel(path)) for path in paths}
-
-    def href(target):
-        return urllib.parse.quote(os.path.relpath(target, CACHE_DIR).replace(os.sep, "/"))
-
-    back = href(page_path)
-    entries = []
-    for path, notes_md in zip(paths, texts):
-        member_page, member_ver, _ = pages[path]
-        base = os.path.dirname(path)
-
-        def resolve(link, base=base):
-            target, sep, frag = link.partition("#")
-            target = target.partition("?")[0]
-            if not target.lower().endswith(MD_EXTS):
-                return None
-            try:
-                full = os.path.realpath(os.path.join(
-                    base, os.path.expanduser(urllib.parse.unquote(target))))
-            except ValueError:
-                return None
-            return href(pages[full][0]) + sep + frag if full in pages else None
-
-        folder_assets = assets_folder(member_ver)
-        assets = Assets(base, folder_assets, href(folder_assets) + "/")
-        page, version = build_notes(notes_md, name=os.path.splitext(os.path.basename(path))[0],
-                                    ver_url=href(member_ver), poll_ms=POLL_MS, assets=assets,
-                                    back=back, links=resolve)
-        assets.prune()
-        write_page(member_page, member_ver, page, version)
-        entry = booklet_entry(path, notes_md)
-        entry["href"] = href(member_page)
-        entries.append(entry)
-
-    page, version = build_contents(title or booklet_folder_name(paths, folder) or "Booklet",
-                                   booklet_order(entries), ver_url=href(ver_path), poll_ms=POLL_MS)
-    existed = write_page(page_path, ver_path, page, version)
-    members = ["  %s  <- %s" % (pages[e["path"]][0], e["path"]) for e in booklet_order(entries)]
-    return page_path, state_path, version, existed, members
+    entries = [write_member(channel, path, notes_md, paths) for path, notes_md in zip(paths, texts)]
+    page_path, version, existed = write_contents(
+        channel, title or booklet_folder_name(paths, folder) or "Booklet", paths, entries)
+    members = ["  %s  <- %s" % (channel_paths(member_channel(channel, e["path"]))[0], e["path"])
+               for e in booklet_order(entries)]
+    return page_path, channel_paths(channel)[2], version, existed, members
 
 
-def show(page_path, state_path, version, existed, label, do_open, force_open, members=()):
+def refresh_booklets(path, notes_md):
+    """After a lone render of a file, refresh its page in every booklet that
+    holds it, and that booklet's row for it, so an open booklet tab stays
+    current and keeps its way back. The booklets themselves are left as
+    they are. Returns the booklets' channels."""
+    path = os.path.realpath(path)
+    try:
+        names = sorted(os.listdir(CACHE_DIR))
+    except OSError:
+        return []
+    done = []
+    for name in names:
+        if not name.endswith(".book.json"):
+            continue
+        channel = name[:-len(".book.json")]
+        record = read_state(os.path.join(CACHE_DIR, name))
+        paths, entries = record.get("paths"), record.get("entries")
+        if (not isinstance(paths, list) or not isinstance(entries, list) or path not in paths
+                or not os.path.exists(channel_paths(channel)[0])):
+            continue
+        entry = write_member(channel, path, notes_md, paths)
+        entries = [e for e in entries if isinstance(e, dict) and e.get("path") != path] + [entry]
+        write_contents(channel, record.get("title") or "Booklet", paths, entries)
+        done.append(channel)
+    return done
+
+
+def show(page_path, state_path, version, existed, label, do_open, force_open, members=(),
+         booklet=False):
     """Say where the page is, and open it when asked, unless a tab already
-    shows it. `members` are a booklet's lines for its member pages."""
+    shows it. `members` are a booklet's lines for its member pages; for a
+    `booklet`, a tab showing any of them is its tab too."""
     state = read_state(state_path)
     believed_open = bool(state.get("window_open")) and existed
 
@@ -3238,11 +3345,22 @@ def show(page_path, state_path, version, existed, label, do_open, force_open, me
                   "checked. Use --force-open if it was closed." % label)
             return
         targets = debug_targets()
-        tab = find_tab(targets, page_path) if targets is not None else None
+        tab = None
+        if targets is not None:
+            tab = (find_book_tab if booklet else find_tab)(targets, page_path)
         if tab is not None:
             activate(tab)
-            print("herald: tab already open for %s (found in the debug browser on port %s); "
-                  "brought it forward, it refreshes itself." % (label, DEBUG_PORT))
+            if find_tab([tab], page_path) is None:
+                # The reader followed a row into one of the booklet's pages:
+                # that tab is the booklet's, refreshed in place, not a
+                # closed one to open again.
+                print("herald: tab already open for %s, on one of its pages (found in the "
+                      "debug browser on port %s); brought it forward, it refreshes itself "
+                      "and its Back to contents link leads to the contents."
+                      % (label, DEBUG_PORT))
+            else:
+                print("herald: tab already open for %s (found in the debug browser on port %s); "
+                      "brought it forward, it refreshes itself." % (label, DEBUG_PORT))
             if not believed_open:
                 write_state(state_path, {"window_open": True, "version": version,
                                          "profile": "debug",

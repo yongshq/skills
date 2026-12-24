@@ -66,20 +66,36 @@ is a **booklet**, one tab on a contents page:
 
 - one row per file, **newest first**: its date, title, first line of prose, and
   a link to its page;
-- the date is the file's first dated heading, else a `date:` in its
-  frontmatter, else the file's modified time (shown fainter);
-- the title is its `# ` heading, else its file name;
-- each row opens that file's normal page, which carries a **Back to contents**
-  link, and a link from one file to another in the booklet (`./x.md`,
-  `../y/report.md`, an absolute path) goes to that file's page, not the raw
-  Markdown. A link to a Markdown file outside the booklet stays as it is.
+- the date is a date in its `# ` heading, else its newest dated section (a
+  living file's latest entry, whichever way its sections run), else a `date:`
+  in its frontmatter, else the file's modified time (shown fainter);
+- the title is its `# ` heading, else a `title:` in its frontmatter, else its
+  file name;
+- the summary is its first line of prose: not a heading, list, table, quote,
+  picture, code or raw HTML line;
+- each row opens that file's page in this booklet, which carries a **Back to
+  contents** link, and a link from one file to another in the booklet
+  (`./x.md`, `../y/report.md`, an absolute path) goes to that file's page in
+  this booklet, not the raw Markdown. A link to a Markdown file outside the
+  booklet stays as it is.
 
 A folder takes the `.md` files directly in it; `--recursive` takes its
 subfolders' too. `--title` names the contents page (default: the folder's
 name). The contents page is keyed to the folder, or to the set of files, so
-herald the same set again and the same tab refreshes. Each file's page is the
-same page a lone render of that file gives, so there is never a second copy of
-it. One file on its own is never a booklet.
+herald the same set again and the same tab refreshes. A tab the reader moved
+onto one of the booklet's pages still counts as the booklet's tab: `--open`
+brings it forward instead of opening another.
+
+Each booklet has its own page of each file: the page a lone render of that
+file gives, plus the way back and the links within this booklet. So a file in
+two booklets has two pages, and each one's **Back to contents** leads to its
+own booklet. A lone render of the file (`herald.py x.md`) still writes its own
+page, exactly as ever, and also refreshes that file's page in every booklet
+that holds it, and its row on each contents page, so an open booklet tab stays
+current and keeps its way back; it never adds a file to a booklet or drops one.
+Herald keeps which files each booklet holds under `~/.herald`, never beside the
+files. A folder's file that is not UTF-8 is skipped with a note; a file named
+outright that is not UTF-8 is refused. One file on its own is never a booklet.
 
 ## Run it
 
@@ -95,7 +111,8 @@ python3 <skill folder>/herald.py payload.json --open  # a JSON payload
 ```
 
 It prints the page's path (a booklet's contents page, then each file's page),
-then one line saying what happened:
+then one line saying what happened, and, when the file is also in a booklet,
+`also refreshed its page in booklet '<name>'` for each:
 
 - `written, not opened`: the page exists; nothing was shown.
 - `updated in place; the open tab refreshes within ~2s`: a tab is showing it.
@@ -203,7 +220,9 @@ disk, so if you need the final wording, ask the user to paste it back.
 Everything is under `~/.herald` (`HERALD_HOME` moves it): pages in
 `~/.herald/pages/<channel>.html`, beside a `.ver.js` version marker, a
 `.state.json` and an `.assets/` folder of copied images and videos; a booklet's
-contents page is `~/.herald/pages/book-<name>-<hash>.html`. Nothing is written
+contents page is `~/.herald/pages/book-<name>-<hash>.html`, its pages of each
+file `book-<name>-<hash>--<file>-<hash>.html`, and which files it holds
+`book-<name>-<hash>.book.json`. Nothing is written
 beside the source files. A page not
 rewritten for 14 days is deleted whole, checked on every render.
 `~/.herald/config.json` holds the browser choice.

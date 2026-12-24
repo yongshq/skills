@@ -31,7 +31,10 @@ python3 ~/.claude/skills/herald/herald.py <folder> --open    # a folder's bookle
 
 "Herald these", "herald this folder" or "herald X's reports" is a booklet: pick
 the files that answer it and pass them all (or the folder) in one run, with
-`--title` when the folder name would not say what they are.
+`--title` when the folder name would not say what they are. Each booklet has
+its own page of each file, with a link back to its contents. Re-rendering one
+file on its own keeps its lone page as ever and also refreshes its page in any
+booklet that holds it, so there is no need to re-render the booklet for it.
 
 Pass `--open` only when the user asked to see the page ("herald this", "herald
 it", "open the herald page for this", "the herald html page" or "herald
