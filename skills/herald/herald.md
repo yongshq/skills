@@ -62,10 +62,13 @@ page and a new tab.
 When the user wants several files at once ("herald these", "herald this
 folder", "herald X's reports"), pass every file, or the folder, in one run. You
 pick the files: the ones named, or the ones that answer the request. The result
-is a **booklet**, one tab on a contents page:
+is a **booklet**: a page of each file, every one with a **sidebar** on the left
+listing the whole booklet, like the navigation of a documentation site. The
+booklet opens as one tab on its own page, which shows the newest file.
 
-- one row per file, **newest first**: its date, title, first line of prose, and
-  a link to its page;
+- the sidebar has the booklet's title at the top, then one link per file,
+  **newest first**: its title, its date beneath, its first line of prose as the
+  link's tooltip. The file on the page is highlighted;
 - the date is a date in its `# ` heading, else its newest dated section (a
   living file's latest entry, whichever way its sections run), else a `date:`
   in its frontmatter, else the file's modified time (shown fainter);
@@ -75,29 +78,35 @@ is a **booklet**, one tab on a contents page:
   picture, code or block-level HTML line (`<details>`, `<div>`, a closing tag,
   a comment); a prose line that opens with an inline tag (`<b>Status:</b>
   shipped`) is prose, its tags dropped;
-- each row opens that file's page in this booklet, which carries a **Back to
-  contents** link, and a link from one file to another in the booklet
-  (`./x.md`, `../y/report.md`, an absolute path) goes to that file's page in
-  this booklet, not the raw Markdown. A link to a Markdown file outside the
-  booklet stays as it is.
+- each link opens that file's page in this booklet, and a link from one file
+  to another in the booklet (`./x.md`, `../y/report.md`, an absolute path)
+  goes to that file's page in this booklet, not the raw Markdown. A link to a
+  Markdown file outside the booklet stays as it is;
+- on a wide window the sidebar is a column of its own that scrolls by itself,
+  with the timeline's rail on the right of the page; on a narrow one (under
+  about 900px) it folds into a **Contents** toggle above the header, closed,
+  naming the file on the page.
 
 A folder takes the `.md` files directly in it; `--recursive` takes its
-subfolders' too. `--title` names the contents page (default: the folder's
-name). The contents page is keyed to the folder, or to the set of files, so
-herald the same set again and the same tab refreshes. A tab the reader moved
-onto one of the booklet's pages still counts as the booklet's tab: `--open`
-brings it forward instead of opening another.
+subfolders' too. `--title` names the booklet, at the top of its sidebar
+(default: the folder's name). The booklet's own page is keyed to the folder,
+or to the set of files, so herald the same set again and the same tab
+refreshes. A tab the reader moved onto another of the booklet's pages still
+counts as the booklet's tab: `--open` brings it forward instead of opening
+another.
 
 Each booklet has its own page of each file: the page a lone render of that
-file gives, plus the way back and the links within this booklet. So a file in
-two booklets has two pages, and each one's **Back to contents** leads to its
-own booklet. A lone render of the file (`herald.py x.md`) still writes its own
-page, exactly as ever, and also refreshes that file's page in every booklet
-that holds it, and its row on each contents page, so an open booklet tab stays
-current and keeps its way back; it never adds a file to a booklet or drops one.
-When no tab shows the lone page but a booklet tab shows that file's page,
-`--open` brings that tab forward instead of opening a second one; a render
-that names its own page with `--out` or `--channel` opens that page instead.
+file gives, plus the sidebar and the links within this booklet. So a file in
+two booklets has two pages, and each one's sidebar lists its own booklet. A
+lone render of the file (`herald.py x.md`) still writes its own page, exactly
+as ever, and also refreshes that file's page in every booklet that holds it,
+and its entry in every page's sidebar there (re-rendering the booklet's other
+pages from their files when its title, date, summary or place changed), so an
+open booklet tab stays current; it never adds a file to a booklet or drops
+one. When no tab shows the lone page but a booklet tab shows that file (its
+page there, or the booklet's own page while the file is the newest), `--open`
+brings that tab forward instead of opening a second one; a render that names
+its own page with `--out` or `--channel` opens that page instead.
 Herald keeps which files each booklet holds under `~/.herald`, never beside the
 files. A folder's file that is not UTF-8 is skipped with a note; a file named
 outright that is not UTF-8 is refused. One file on its own is never a booklet.
@@ -115,7 +124,7 @@ python3 <skill folder>/herald.py <folder> --title "Reports" --open  # a folder's
 python3 <skill folder>/herald.py payload.json --open  # a JSON payload
 ```
 
-It prints the page's path (a booklet's contents page, then each file's page),
+It prints the page's path (a booklet's own page, then each file's page),
 then one line saying what happened, and, when the file is also in a booklet,
 `also refreshed its page in booklet '<name>'` for each:
 
@@ -152,7 +161,7 @@ stealing focus mid-thought does.
 | The user closed the tab and wants it back | `--force-open` |
 | A page that should live at a path of its own | `--out PATH` |
 | A file whose name does not end in `.md` | `--from FILE` |
-| A booklet's contents title | `--title T` |
+| A booklet's title, atop its sidebar | `--title T` |
 | A folder's booklet, its subfolders included | `--recursive` |
 | Two pages from one session at once (JSON only) | `--channel <name>` |
 | Migrating an old JSON page into Markdown | `--extract PAGE` |
@@ -225,13 +234,13 @@ disk, so if you need the final wording, ask the user to paste it back.
 Everything is under `~/.herald` (`HERALD_HOME` moves it): pages in
 `~/.herald/pages/<channel>.html`, beside a `.ver.js` version marker, a
 `.state.json` and an `.assets/` folder of copied images and videos; a booklet's
-contents page is `~/.herald/pages/book-<name>-<hash>.html`, its pages of each
+own page is `~/.herald/pages/book-<name>-<hash>.html`, its pages of each
 file `book-<name>-<hash>--<file>-<hash>.html`, and which files it holds
 `book-<name>-<hash>.book.json`. Nothing is written
 beside the source files. A page not
 rewritten for 14 days is deleted whole, checked on every render; a booklet's
-pages of each file live and go with its contents page, so its rows never
-point at a page already gone.
+pages of each file live and go with its own page, so no sidebar ever points
+at a page already gone.
 `~/.herald/config.json` holds the browser choice.
 
 ## Writing the Markdown

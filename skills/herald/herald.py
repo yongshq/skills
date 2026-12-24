@@ -15,8 +15,9 @@ Writes the page and prints its path. Pass --open to also launch a browser,
 and only when the user has asked to see it. A Markdown file (.md, or any
 file passed with --from) renders with a timeline of its dated sections; it
 is refused when its dated sections are out of order, unless --force. Several
-Markdown files, or a folder of them, render as a booklet: a contents page,
-newest first, linking to each file's own page, each with a link back. A JSON
+Markdown files, or a folder of them, render as a booklet: a page of each
+file with a sidebar listing them all, newest first; the booklet's own page
+shows the newest. A JSON
 payload renders the block list. --extract prints best-effort notes Markdown
 recovered from an existing page, for migrating it. --install-extension
 copies the tab group extension to where the browser loads it from.
@@ -1604,6 +1605,10 @@ COPY_ICON = (
     '<svg class="icon-done" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" '
     'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>')
 
+# The window width from which the timeline is a rail beside the column, as the
+# CSS and the script below both spell it; a booklet page swaps in its own.
+RAIL_QUERY = "(min-width: 1360px)"
+
 TIMELINE_CSS = """
   /* ---- timeline ----
      Built in the browser from every element carrying data-date: a sticky,
@@ -2255,16 +2260,16 @@ def unique_id(base, used):
     return candidate
 
 
-def build_notes(md, name="", ver_url="", poll_ms=0, assets=None, back=None, links=None):
+def build_notes(md, name="", ver_url="", poll_ms=0, assets=None, nav=None, links=None):
     """Render a page from Markdown notes, with a timeline of its dated
-    sections. `assets` resolves its images and videos. In a booklet, `back`
-    is the contents page's href and `links` resolves links to the other
-    files in it; without them the page is a page of its own."""
+    sections. `assets` resolves its images and videos. In a booklet, `nav`
+    is the sidebar listing its files (book_nav) and `links` resolves links
+    to the other files in it; without them the page is a page of its own."""
     with markdown.media(assets), markdown.links(links):
-        return _build_notes(md, name, ver_url, poll_ms, back)
+        return _build_notes(md, name, ver_url, poll_ms, nav)
 
 
-def _build_notes(md, name, ver_url, poll_ms, back_to=None):
+def _build_notes(md, name, ver_url, poll_ms, nav=None):
     title, facts, sections = parse_notes(md)
     title = title or name or "Herald"
     key = TICKET_KEY.search(title) if TICKET_URL else None
@@ -2279,9 +2284,8 @@ def _build_notes(md, name, ver_url, poll_ms, back_to=None):
     lead, gap, last = title.rpartition(" ")
     glue = '<span class="head-last">%s%s</span>' if len(last) <= 24 else "%s%s"
     head = ['<header class="page">']
-    if back_to is not None:
-        head.append('<nav class="book-back"><a href="%s">&larr; Back to contents</a></nav>'
-                    % esc(back_to))
+    if nav is not None:
+        head.insert(0, nav)
     head += ["<h1>%s%s%s</h1>" % (esc(lead), gap, glue % (
         esc(last), copy_btn % (esc(title), "Copy the title", "Copy title")))]
     stamp = datetime.now().strftime("%a %d %b %Y, %H:%M")
@@ -2368,52 +2372,144 @@ def _build_notes(md, name, ver_url, poll_ms, back_to=None):
               "<kbd>Ctrl</kbd>+<kbd>Enter</kbd> in a box copies it.</footer>") if drafts else ""
     acting = (bool(owed) or gated
               or any(k.strip().lower() == "status" and STATE_VALUE.match(v) for k, v in facts))
+    timeline_css, timeline_js = TIMELINE_CSS, TIMELINE_JS
+    if nav is not None:
+        # The sidebar takes the left of the window, so the rail moves out of
+        # the column's way sooner: the same rail, at the booklet's breakpoint.
+        timeline_css = timeline_css.replace(RAIL_QUERY, BOOK_RAIL_QUERY)
+        timeline_js = timeline_js.replace(RAIL_QUERY, BOOK_RAIL_QUERY) + BOOK_NAV_JS
     return finish(title, head, rendered, footer,
-                  TIMELINE_CSS + (ACTION_CSS if acting else "")
-                  + (BOOK_BACK_CSS if back_to is not None else ""),
-                  "<script>%s</script>" % (TIMELINE_JS + (ACTION_JS if nxt is not None else "")),
+                  timeline_css + (ACTION_CSS if acting else "")
+                  + (BOOK_NAV_CSS if nav is not None else ""),
+                  "<script>%s</script>" % (timeline_js + (ACTION_JS if nxt is not None else "")),
                   ver_url, poll_ms)
 
 
 # ---- booklets ---------------------------------------------------------------
-# Several Markdown files (or a folder of them) as one booklet: a contents page,
-# newest first, linking to the booklet's own page of each file: the page that
-# file renders to alone, plus a link back to this booklet's contents and links
-# to the other members pointing at this booklet's pages instead of the raw
-# Markdown. A lone render of a member refreshes those pages too.
+# Several Markdown files (or a folder of them) as one booklet: the booklet's
+# own page of each file, the page that file renders to alone plus a sidebar
+# listing every file in the booklet, newest first, and links to the other
+# members pointing at this booklet's pages instead of the raw Markdown. The
+# booklet's own page shows the newest file. A lone render of a member
+# refreshes those pages too.
 
-BOOK_BACK_CSS = """
-  .book-back { margin: 0 0 12px; font-size: 13px; }
-  .book-back a { color: var(--muted); text-decoration: none; }
-  .book-back a:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
-"""
+# Where the sidebar sits beside the column, and the rail beside both.
+BOOK_SIDE_MIN = 900
+BOOK_RAIL_QUERY = "(min-width: 1200px)"
 
-BOOK_CSS = """
-  /* ---- contents ---- */
-  .book-list { list-style: none; margin: 0; padding: 0; }
-  .book-list li + li { border-top: 1px solid var(--border); }
-  .book-row {
-    display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 2px 16px;
-    padding: 13px 16px; color: inherit; text-decoration: none;
+BOOK_NAV_CSS = """
+  /* ---- booklet sidebar ----
+     Every file in the booklet, newest first, the one on this page marked.
+     A fixed column on the left of a wide window (the timeline rail keeps the
+     right); on a narrow one, a Contents toggle above the header, closed. */
+  .book-nav { margin: -8px 0 22px; }
+  button.book-toggle {
+    display: flex; align-items: center; gap: 10px; width: 100%%;
+    padding: 8px 12px; text-align: left; font-weight: 500;
+    color: var(--text); background: var(--panel); border-color: var(--border); border-radius: 9px;
   }
-  .book-row:hover { background: var(--sunken); }
-  .book-row:hover .book-title { color: var(--accent); }
-  .book-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  button.book-toggle:hover { color: var(--text); border-color: var(--border-strong); }
+  button.book-toggle::after {
+    content: "\\25BE"; margin-left: auto; color: var(--faint); font-size: 12px;
+    transition: transform .12s ease;
+  }
+  .book-nav.is-open button.book-toggle::after { transform: rotate(180deg); }
+  .book-toggle-k {
+    flex: none; font-size: 11px; font-weight: 650; letter-spacing: .07em;
+    text-transform: uppercase; color: var(--muted);
+  }
+  .book-toggle-cur { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .book-side {
+    display: none; margin-top: 6px;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+    box-shadow: var(--shadow);
+  }
+  .book-nav.is-open .book-side { display: block; }
+  .book-head { padding: 12px 16px 6px; }
+  .book-name { font-size: 14px; font-weight: 650; letter-spacing: -.005em; overflow-wrap: anywhere; }
+  .book-count { font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; }
+  .book-list {
+    position: relative; list-style: none; margin: 0; padding: 4px 8px 10px;
+    max-height: 60vh; overflow-y: auto; overscroll-behavior: contain;
+    scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent;
+  }
+  .book-list li + li { margin-top: 2px; }
+  .book-link {
+    position: relative; display: block; padding: 6px 10px 7px 12px; border-radius: 7px;
+    color: var(--muted); text-decoration: none;
+    transition: background-color .12s ease, color .12s ease;
+  }
+  .book-link:hover { background: var(--sunken); color: var(--text); }
+  .book-link:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .book-link[aria-current="page"] { background: var(--accent-soft); color: var(--text); }
+  .book-link[aria-current="page"]::before {
+    content: ""; position: absolute; left: 3px; top: 8px; bottom: 8px;
+    width: 3px; border-radius: 2px; background: var(--accent);
+  }
+  .book-title {
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+    font-size: 13.5px; font-weight: 550; line-height: 1.4; overflow-wrap: anywhere;
+  }
   .book-date {
-    grid-row: 1 / span 2; padding-top: 2px; font-size: 12.5px; color: var(--muted);
-    font-variant-numeric: tabular-nums; white-space: nowrap;
+    display: block; margin-top: 1px; font-size: 11.5px; line-height: 1.4; color: var(--muted);
+    font-variant-numeric: tabular-nums;
   }
   .book-date.from-mtime { color: var(--faint); }
-  .book-title { font-weight: 600; letter-spacing: -.005em; overflow-wrap: anywhere; }
-  .book-sum {
-    font-size: 13.5px; color: var(--muted);
-    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  @media (min-width: %(side)dpx) {
+    body { padding-left: 256px; }
+    .book-nav { margin: 0; }
+    button.book-toggle { display: none; }
+    .book-side, .book-nav.is-open .book-side {
+      position: fixed; z-index: 30; top: 0; bottom: 0; left: 0; width: 256px;
+      display: flex; flex-direction: column; margin: 0;
+      background: var(--sunken); border: 0; border-right: 1px solid var(--border);
+      border-radius: 0; box-shadow: none;
+    }
+    .book-head { flex: none; padding: 40px 20px 12px; }
+    .book-list { flex: 1 1 auto; max-height: none; padding: 0 10px 28px; }
   }
-  @media (max-width: 600px) {
-    .book-row { grid-template-columns: minmax(0, 1fr); padding: 12px; }
-    .book-date { grid-row: auto; padding-top: 0; }
+  %(rail)s {
+    /* Sidebar, column, rail: the column centred between the two, the rail
+       just right of it, or against the window's edge when the column has
+       shrunk to fit. */
+    body:has(#herald-timeline) { padding-right: 272px; }
+    #herald-timeline { left: min(calc(50%% + 418px), calc(100%% - 256px)); width: 236px; }
   }
-"""
+  @media (prefers-reduced-motion: reduce) {
+    .book-link, button.book-toggle::after { transition: none; }
+  }
+""" % {"side": BOOK_SIDE_MIN, "rail": "@media " + BOOK_RAIL_QUERY}
+
+BOOK_NAV_JS = """
+(function () {
+  /* The sidebar: on a narrow window the toggle opens and closes it; wherever
+     it shows, the file on this page is scrolled into view in its list. */
+  var nav = document.querySelector('.book-nav');
+  if (!nav) { return; }
+  var toggle = nav.querySelector('.book-toggle');
+  var list = nav.querySelector('.book-list');
+  var here = list.querySelector('[aria-current]');
+  function reveal() {
+    if (!here || !list.clientHeight) { return; }
+    var top = here.offsetTop, view = list.clientHeight;
+    if (top < list.scrollTop || top + here.offsetHeight > list.scrollTop + view) {
+      list.scrollTop = Math.max(0, top - view / 3);
+    }
+  }
+  function setOpen(open) {
+    nav.classList.toggle('is-open', open);
+    toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (open) { reveal(); }
+  }
+  toggle.addEventListener('click', function () { setOpen(!nav.classList.contains('is-open')); });
+  nav.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && nav.classList.contains('is-open')) { setOpen(false); toggle.focus(); }
+  });
+  var SIDE = window.matchMedia('(min-width: %dpx)');
+  if (SIDE.addEventListener) { SIDE.addEventListener('change', reveal); }
+  reveal();
+})();
+""" % BOOK_SIDE_MIN
 
 MD_EXTS = (".md", ".markdown")
 # A line that opens with a block-level HTML tag ("<details>", "<div>"), any
@@ -2511,7 +2607,7 @@ def strip_tags(text):
 
 
 def booklet_entry(path, md):
-    """What the contents page says of one file: {path, title, summary, date,
+    """What the sidebar says of one file: {path, title, summary, date,
     time, mtime}. The date is the "# " heading's, else the newest dated
     section's (a living file's latest entry, whichever way its sections run),
     else the frontmatter's, else the file's modified time (mtime is then
@@ -2544,26 +2640,30 @@ def booklet_order(entries):
     return sorted(entries, key=lambda e: (e["date"], e["time"] or ""), reverse=True)
 
 
-def build_contents(title, entries, ver_url="", poll_ms=0):
-    """The contents page: one row per entry, in the order given, each linking
-    to entry["href"]."""
+def book_nav(title, entries, current):
+    """The sidebar on every page of a booklet: the booklet's title, then one
+    link per entry, in the order given, to entry["href"]: its title, its date
+    beneath, its summary as the link's tooltip. The entry for `current`, the
+    file this page shows, is marked as the page. On a narrow window it folds
+    into a Contents toggle naming that file."""
     count = len(entries)
-    head = ['<header class="page">', "<h1>%s</h1>" % esc(title),
-            "<p>%d %s</p>" % (count, "file" if count == 1 else "files"),
-            '<div class="stamp">%s</div>' % datetime.now().strftime("%a %d %b %Y, %H:%M"),
-            "</header>"]
+    shown = next((e["title"] for e in entries if e["path"] == current), "")
     rows = []
     for e in entries:
-        tip = "file modified" if e["mtime"] else "dated in the file"
         rows.append(
-            '<li><a class="book-row" href="%s" title="%s">'
-            '<span class="book-date%s" title="%s">%s</span>'
-            '<span class="book-title">%s</span>%s</a></li>' % (
-                esc(e["href"]), esc(e["path"]), " from-mtime" if e["mtime"] else "", tip,
-                esc(e["date"]), esc(e["title"]),
-                '<span class="book-sum">%s</span>' % esc(e["summary"]) if e["summary"] else ""))
-    body = '<section class="card"><ol class="book-list">%s</ol></section>' % "".join(rows)
-    return finish(title, head, [body], "", BOOK_CSS, "", ver_url, poll_ms)
+            '<li><a class="book-link" href="%s"%s%s><span class="book-title">%s</span>'
+            '<span class="book-date%s" title="%s">%s</span></a></li>' % (
+                esc(e["href"]), ' title="%s"' % esc(e["summary"]) if e["summary"] else "",
+                ' aria-current="page"' if e["path"] == current else "", esc(e["title"]),
+                " from-mtime" if e["mtime"] else "",
+                "file modified" if e["mtime"] else "dated in the file", esc(e["date"])))
+    return ('<nav class="book-nav" aria-label="Booklet">'
+            '<button class="book-toggle" type="button" aria-expanded="false">'
+            '<span class="book-toggle-k">Contents</span><span class="book-toggle-cur">%s</span>'
+            '</button><div class="book-side"><div class="book-head">'
+            '<div class="book-name">%s</div><div class="book-count">%d %s</div></div>'
+            '<ol class="book-list">%s</ol></div></nav>' % (
+                esc(shown), esc(title), count, "file" if count == 1 else "files", "".join(rows)))
 
 
 POLL_MS = 1500
@@ -2594,7 +2694,7 @@ def md_channel(path):
 def book_channel(paths, folder=None, recursive=False):
     """One channel per booklet, keyed by its folder (and whether it reaches
     into subfolders), else by the sorted set of its files' absolute paths:
-    the same booklet is the same contents page and the same tab."""
+    the same booklet is the same page and the same tab."""
     if folder is not None:
         key = "dir:" + os.path.realpath(folder) + (":recursive" if recursive else "")
     else:
@@ -2704,9 +2804,9 @@ def prune():
         except OSError:
             return False
 
-    # A booklet's member pages live and age out with its contents page: a
-    # lone render refreshes only one of them, and the contents page must
-    # never list, nor its pages link to, a page already gone.
+    # A booklet's member pages live and age out with its own page: a lone
+    # render may refresh only one of them, and no sidebar may link to a page
+    # already gone.
     keep, drop = set(), set()
     for name in names:
         if not name.endswith(".book.json"):
@@ -2960,9 +3060,9 @@ def find_tab(targets, path):
 
 
 def find_book_tab(targets, page_path):
-    """The debug browser's tab for a booklet: the one showing its contents,
-    else one showing any of its member pages (the reader followed a row in
-    the same tab). None when neither is open."""
+    """The debug browser's tab for a booklet: the one showing its own page,
+    else one showing any of its member pages (the reader followed a sidebar
+    link in the same tab). None when neither is open."""
     tab = find_tab(targets, page_path)
     if tab is not None:
         return tab
@@ -3227,16 +3327,15 @@ def main():
     assets.prune()
 
     existed = write_page(page_path, ver_path, page, version)
-    # A file that is also in a booklet: that booklet's page of it and its row
-    # on the contents page follow, so a booklet tab never goes stale.
+    # A file that is also in a booklet: that booklet's page of it and its
+    # entry in the sidebars follow, so a booklet tab never goes stale.
     books = refresh_booklets(notes, notes_md) if notes is not None else []
     prune()
     # A render that names its own page (--out, --channel) opens that page; only
     # a plain one lets a booklet tab on the file's page stand in for it.
     show(page_path, state_path, version, existed, label, do_open, force_open,
-         elsewhere=[] if named else
-         [(channel_paths(member_channel(book, notes))[0], book) for book in books])
-    for book in books:
+         elsewhere=[] if named else [(page, book) for book, pages in books for page in pages])
+    for book, _ in books:
         print("herald: also refreshed its page in booklet '%s'" % book)
 
 
@@ -3287,7 +3386,7 @@ def page_href(target):
 
 
 def book_record_path(channel):
-    """Where a booklet's membership is kept: beside its contents page, under
+    """Where a booklet's membership is kept: beside its own page, under
     HERALD_HOME, never beside the sources."""
     return os.path.join(CACHE_DIR, channel + ".book.json")
 
@@ -3300,13 +3399,22 @@ def book_paths(record_path):
     return [p for p in paths if isinstance(p, str)]
 
 
-def write_member(channel, path, notes_md, paths):
+def book_entry(channel, path, notes_md):
+    """A file's entry in the sidebar of the booklet `channel`, linking to
+    this booklet's page of it."""
+    entry = booklet_entry(path, notes_md)
+    entry["href"] = page_href(channel_paths(member_channel(channel, path))[0])
+    return entry
+
+
+def write_book_page(channel, title, path, notes_md, paths, entries, front=False):
     """Render one file's page in the booklet `channel` (of the files
-    `paths`): its lone page plus a link back to this booklet's contents, and
-    links to the other files in it pointing at this booklet's pages of them.
-    Returns its contents entry."""
+    `paths`, its sidebar listing `entries`, this file marked): its lone page
+    plus the sidebar, and links to the other files in it pointing at this
+    booklet's pages of them. `front` writes it as the booklet's own page
+    rather than the file's. Returns (its version, whether it existed)."""
     pages = {p: channel_paths(member_channel(channel, p))[0] for p in paths}
-    member_page, member_ver, _ = channel_paths(member_channel(channel, path))
+    page_path, ver_path, _ = channel_paths(channel if front else member_channel(channel, path))
     base = os.path.dirname(path)
 
     def resolve(link):
@@ -3321,34 +3429,35 @@ def write_member(channel, path, notes_md, paths):
             return None
         return page_href(pages[full]) + sep + frag if full in pages else None
 
-    folder_assets = assets_folder(member_ver)
+    folder_assets = assets_folder(ver_path)
     assets = Assets(base, folder_assets, page_href(folder_assets) + "/")
     page, version = build_notes(notes_md, name=os.path.splitext(os.path.basename(path))[0],
-                                ver_url=page_href(member_ver), poll_ms=POLL_MS, assets=assets,
-                                back=page_href(channel_paths(channel)[0]), links=resolve)
+                                ver_url=page_href(ver_path), poll_ms=POLL_MS, assets=assets,
+                                nav=book_nav(title, entries, path), links=resolve)
     assets.prune()
-    write_page(member_page, member_ver, page, version)
-    entry = booklet_entry(path, notes_md)
-    entry["href"] = page_href(member_page)
-    return entry
+    return version, write_page(page_path, ver_path, page, version)
 
 
-def write_contents(channel, title, paths, entries):
-    """Write a booklet's contents page and the record of what it holds.
-    Returns (contents page path, its version, whether it existed)."""
-    page_path, ver_path, _ = channel_paths(channel)
-    page, version = build_contents(title, booklet_order(entries),
-                                   ver_url=page_href(ver_path), poll_ms=POLL_MS)
-    existed = write_page(page_path, ver_path, page, version)
+def write_front(channel, title, paths, entries, texts):
+    """Write the booklet's own page, its newest file's page (the first of
+    `entries`, read from `texts`), and the record of what it holds. Its
+    file's own warnings were said already. Returns (its version, whether it
+    existed), or (None, None) when that file's text is not at hand."""
+    version = existed = None
+    newest = entries[0]["path"] if entries else None
+    if newest in texts:
+        with contextlib.redirect_stderr(io.StringIO()):
+            version, existed = write_book_page(channel, title, newest, texts[newest], paths,
+                                               entries, front=True)
     write_state(book_record_path(channel), {"title": title, "paths": paths, "entries": entries})
-    return page_path, version, existed
+    return version, existed
 
 
 def write_booklet(args, title, recursive, channel, force):
     """Render a booklet: each file to its own page in this booklet, its lone
-    page plus a link back to the contents, then the contents page. Returns
-    (contents page path, its state path, its version, existed, the lines
-    naming its member pages)."""
+    page plus the sidebar listing them all, then the booklet's own page,
+    showing the newest. Returns (the booklet's page path, its state path, its
+    version, existed, the lines naming its member pages)."""
     folder = args[0] if len(args) == 1 else None
     paths, from_folder = booklet_files(args, recursive)
     # Every file is read and checked before anything is written, so a refusal
@@ -3361,19 +3470,40 @@ def write_booklet(args, title, recursive, channel, force):
         sys.exit("herald: no readable Markdown files in %s" % " ".join(args))
 
     channel = channel or book_channel(paths, folder, recursive)
-    entries = [write_member(channel, path, notes_md, paths) for path, notes_md in zip(paths, texts)]
-    page_path, version, existed = write_contents(
-        channel, title or booklet_folder_name(paths, folder) or "Booklet", paths, entries)
+    title = title or booklet_folder_name(paths, folder) or "Booklet"
+    # The sidebar is the same on every page, so every entry comes first.
+    entries = booklet_order([book_entry(channel, p, md) for p, md in zip(paths, texts)])
+    for path, notes_md in zip(paths, texts):
+        write_book_page(channel, title, path, notes_md, paths, entries)
+    version, existed = write_front(channel, title, paths, entries, dict(zip(paths, texts)))
     members = ["  %s  <- %s" % (channel_paths(member_channel(channel, e["path"]))[0], e["path"])
-               for e in booklet_order(entries)]
-    return page_path, channel_paths(channel)[2], version, existed, members
+               for e in entries]
+    return channel_paths(channel)[0], channel_paths(channel)[2], version, existed, members
+
+
+def nav_view(entries):
+    """What a sidebar shows of `entries`: two lists alike draw one sidebar."""
+    return [tuple(e.get(k) for k in ("href", "title", "date", "mtime", "summary"))
+            for e in entries]
+
+
+def read_quietly(path):
+    """A booklet file's text as it is now, or None when it cannot be read."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+    except (OSError, UnicodeDecodeError):
+        return None
 
 
 def refresh_booklets(path, notes_md):
     """After a lone render of a file, refresh its page in every booklet that
-    holds it, and that booklet's row for it, so an open booklet tab stays
-    current and keeps its way back. The booklets themselves are left as
-    they are. Returns the booklets' channels."""
+    holds it, so an open booklet tab stays current. When that changes what
+    the sidebar says (the file's title, date, summary or place), every page
+    of the booklet is rendered again, the others from their files as they
+    are now, so every sidebar agrees; the booklet's own page too whenever it
+    shows this file, the newest. Which files a booklet holds is left as it
+    is. Returns [(booklet channel, its pages now showing this file)]."""
     path = os.path.realpath(path)
     try:
         names = sorted(os.listdir(CACHE_DIR))
@@ -3389,10 +3519,29 @@ def refresh_booklets(path, notes_md):
         if (not isinstance(paths, list) or not isinstance(entries, list) or path not in paths
                 or not os.path.exists(channel_paths(channel)[0])):
             continue
-        entry = write_member(channel, path, notes_md, paths)
-        entries = [e for e in entries if isinstance(e, dict) and e.get("path") != path] + [entry]
-        write_contents(channel, record.get("title") or "Booklet", paths, entries)
-        done.append(channel)
+        title = record.get("title") or "Booklet"
+        old = booklet_order([e for e in entries if isinstance(e, dict) and e.get("path") in paths])
+        texts = {path: notes_md}
+        new = booklet_order([e for e in old if e["path"] != path]
+                            + [book_entry(channel, path, notes_md)])
+        if nav_view(new) != nav_view(old):
+            known = {e["path"]: e for e in new}
+            for p in paths:
+                md = read_quietly(p) if p != path else None
+                if md is not None:
+                    texts[p] = md
+            new = booklet_order([book_entry(channel, p, texts[p]) if p in texts else known[p]
+                                 for p in paths if p in texts or p in known])
+        for p, md in texts.items():
+            # The others' warnings are not this render's to say.
+            with (contextlib.redirect_stderr(io.StringIO()) if p != path
+                  else contextlib.nullcontext()):
+                write_book_page(channel, title, p, md, paths, new)
+        front = write_front(channel, title, paths, new, texts)[0] is not None
+        shows = [channel_paths(member_channel(channel, path))[0]]
+        if front and new[0]["path"] == path:
+            shows.append(channel_paths(channel)[0])
+        done.append((channel, shows))
     return done
 
 
@@ -3401,8 +3550,9 @@ def show(page_path, state_path, version, existed, label, do_open, force_open, me
     """Say where the page is, and open it when asked, unless a tab already
     shows it. `members` are a booklet's lines for its member pages; for a
     `booklet`, a tab showing any of them is its tab too. `elsewhere` are
-    (page, booklet) pairs, the same file's page in each booklet holding it:
-    when no tab shows this page, a tab showing one of those is its tab."""
+    (page, booklet) pairs, each page of a booklet showing the same file (its
+    page there, and the booklet's own page while it is the newest): when no
+    tab shows this page, a tab showing one of those is its tab."""
     state = read_state(state_path)
     believed_open = bool(state.get("window_open")) and existed
 
@@ -3438,12 +3588,12 @@ def show(page_path, state_path, version, existed, label, do_open, force_open, me
         if tab is not None:
             activate(tab)
             if find_tab([tab], page_path) is None:
-                # The reader followed a row into one of the booklet's pages:
+                # The reader followed a sidebar link to one of the booklet's pages:
                 # that tab is the booklet's, refreshed in place, not a
                 # closed one to open again.
                 print("herald: tab already open for %s, on one of its pages (found in the "
                       "debug browser on port %s); brought it forward, it refreshes itself "
-                      "and its Back to contents link leads to the contents."
+                      "and its sidebar lists the booklet's files."
                       % (label, DEBUG_PORT))
             else:
                 print("herald: tab already open for %s (found in the debug browser on port %s); "

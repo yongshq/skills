@@ -1052,8 +1052,9 @@ Hi again
 
 
 class Booklet(unittest.TestCase):
-    """Several files, or a folder: a contents page newest first, and each
-    file's own page with a link back and links between them."""
+    """Several files, or a folder: each file's own page with a sidebar
+    listing them all newest first, links between them, and the booklet's own
+    page showing the newest."""
 
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="herald-book-")
@@ -1112,35 +1113,43 @@ class Booklet(unittest.TestCase):
     def lone(self, name):
         return os.path.join(self.home, "pages", herald.md_channel(self.path(name)) + ".html")
 
-    def contents_rows(self, page):
-        return re.findall(r'<a class="book-row" href="([^"]+)" title="([^"]+)">'
-                          r'<span class="book-date([^"]*)" title="[^"]*">([^<]*)</span>'
-                          r'<span class="book-title">([^<]*)</span>'
-                          r'(?:<span class="book-sum">([^<]*)</span>)?', page)
+    def sidebar(self, page):
+        """The sidebar's links, in order: (href, summary tooltip, current,
+        title, date class, date)."""
+        return re.findall(r'<a class="book-link" href="([^"]+)"(?: title="([^"]*)")?'
+                          r'( aria-current="page")?><span class="book-title">([^<]*)</span>'
+                          r'<span class="book-date([^"]*)" title="[^"]*">([^<]*)</span></a>', page)
+
+    def rows(self, page, book=None):
+        """The sidebar's links, each led by the file its page shows."""
+        names = {os.path.basename(self.member(n, book)): self.path(n) for n in (
+            "loose.md", "latest.md", "week.md", "same-day.md", "older/audit.md", "inline.md",
+            "log.md")}
+        return [(names.get(urllib.parse.unquote(r[0])),) + r for r in self.sidebar(page)]
 
     def test_a_folder_lists_its_files_newest_first(self):
         res = self.run_herald(self.src, "--recursive")
         self.assertEqual(res.returncode, 0, res.stderr)
-        contents = res.stdout.splitlines()[0]
-        self.assertRegex(os.path.basename(contents), r"^book-reports-[0-9a-f]{8}\.html$")
-        page = self.read(contents)
-        self.assertIn("<h1>reports</h1>", page)
-        self.assertIn("<p>5 files</p>", page)
-        rows = self.contents_rows(page)
-        self.assertEqual([r[1] for r in rows], [self.path(n) for n in (
-            "loose.md", "latest.md", "week.md", "same-day.md", "older/audit.md")])
-        # A time on the same day breaks the tie: 10:30 before 09:00.
-        self.assertEqual([r[3] for r in rows],
-                         ["2026-12-22", "2026-12-20", "2026-12-13", "2026-12-13", "2026-11-30"])
-        # Each row links to the file's own page, beside the contents.
-        self.assertEqual([r[0] for r in rows], [os.path.basename(self.member(n)) for n in (
-            "loose.md", "latest.md", "week.md", "same-day.md", "older/audit.md")])
-        for name in ("loose.md", "latest.md", "week.md", "same-day.md", "older/audit.md"):
+        book = res.stdout.splitlines()[0]
+        self.assertRegex(os.path.basename(book), r"^book-reports-[0-9a-f]{8}\.html$")
+        names = ("loose.md", "latest.md", "week.md", "same-day.md", "older/audit.md")
+        # Every page carries the same sidebar: the booklet's title, then each
+        # file newest first, linking to its page in this booklet.
+        for page_path in [book] + [self.member(n) for n in names]:
+            page = self.read(page_path)
+            self.assertIn('<div class="book-name">reports</div>'
+                          '<div class="book-count">5 files</div>', page)
+            rows = self.sidebar(page)
+            self.assertEqual([r[0] for r in rows], [os.path.basename(self.member(n)) for n in names])
+            # A time on the same day breaks the tie: 10:30 before 09:00.
+            self.assertEqual([r[5] for r in rows],
+                             ["2026-12-22", "2026-12-20", "2026-12-13", "2026-12-13", "2026-11-30"])
+        for name in names:
             self.assertTrue(os.path.isfile(self.member(name)), name)
             self.assertIn(self.member(name), res.stdout)
 
     def test_titles_summaries_and_dates(self):
-        rows = {r[1]: r for r in self.contents_rows(self.read(
+        rows = {r[0]: r[1:] for r in self.rows(self.read(
             self.run_herald(self.src, "--recursive").stdout.splitlines()[0]))}
         # (title, summary, date, from mtime)
         want = {
@@ -1153,8 +1162,9 @@ class Booklet(unittest.TestCase):
         }
         for name, (title, summary, date, mtime) in want.items():
             row = rows[self.path(name)]
-            self.assertEqual((row[4], html.unescape(row[5]), row[3], "from-mtime" in row[2]),
-                             (title, summary, date, mtime), name)
+            # (href, summary tooltip, current, title, date class, date)
+            self.assertEqual((html.unescape(row[3]), html.unescape(row[1]), row[5],
+                              "from-mtime" in row[4]), (title, summary, date, mtime), name)
 
     def test_entry_dates_prefer_a_dated_heading_then_frontmatter_then_mtime(self):
         path = self.path("week.md")
@@ -1197,31 +1207,72 @@ class Booklet(unittest.TestCase):
                       % os.path.join(self.src, "older", "audit.md"), latest)
         self.assertFalse(os.path.exists(self.member("older/audit.md")))
 
-    def test_each_page_links_back_to_the_contents(self):
-        contents = self.run_herald(self.src).stdout.splitlines()[0]
-        back = '<nav class="book-back"><a href="%s">&larr; Back to contents</a></nav>' % (
-            os.path.basename(contents))
+    def test_each_page_marks_its_own_file_and_has_no_way_back(self):
+        book = self.run_herald(self.src).stdout.splitlines()[0]
         for name in ("latest.md", "week.md", "same-day.md", "loose.md"):
-            self.assertIn(back, self.read(self.member(name)), name)
+            page = self.read(self.member(name))
+            current = [r[0] for r in self.sidebar(page) if r[2]]
+            self.assertEqual(current, [os.path.basename(self.member(name))], name)
+            nav = re.search(r'<nav class="book-nav".*?</nav>', page).group(0)
+            self.assertEqual(nav.count('aria-current="page"'), 1, name)
+            # The toggle a narrow window shows names the file on the page.
+            title = {r[0]: r[3] for r in self.sidebar(page)}[current[0]]
+            self.assertIn('<span class="book-toggle-cur">%s</span>' % title, page)
+        # The sidebar is the way between files: no contents page, no link back.
+        for page in [book] + glob_pages(self.home, "book-*.html"):
+            text = self.read(os.path.join(self.home, "pages", os.path.basename(page)))
+            self.assertNotIn("Back to contents", text)
+            self.assertNotIn("book-back", text)
         # Not recursive: the subfolder's file is not in it.
         self.assertFalse(os.path.exists(self.member("older/audit.md")))
-        self.assertIn("<p>4 files</p>", self.read(contents))
+        self.assertIn('<div class="book-count">4 files</div>', self.read(book))
 
-    def test_a_member_page_is_its_lone_page_plus_the_back_link(self):
+    def test_the_booklets_own_page_shows_its_newest_file(self):
+        book = self.run_herald(self.path("latest.md"), self.path("week.md"),
+                               self.path("older/audit.md")).stdout.splitlines()[0]
+        front, newest = self.read(book), self.read(self.member("latest.md"))
+        self.assertIn("<title>Weekly report, 2026-12-20</title>", front)
+        self.assertIn("Ledger reconciled.", front)
+        self.assertEqual([r[0] for r in self.sidebar(front) if r[2]],
+                         [os.path.basename(self.member("latest.md"))])
+        # The newest file's page, at the booklet's own path: its own marker,
+        # nothing else.
+        member, channel = os.path.basename(self.member("latest.md"))[:-5], os.path.basename(book)[:-5]
+        self.assertEqual(unstamped(front), unstamped(newest.replace(
+            member + ".ver.js", channel + ".ver.js")))
+        # Once another file is newer, the booklet's page shows that one.
+        with open(self.path("week.md"), "a", encoding="utf-8") as fh:
+            fh.write("\n## 2026-12-23 Later still\n\nNewer.\n")
+        self.run_herald(self.path("latest.md"), self.path("week.md"), self.path("older/audit.md"))
+        self.assertIn("<title>Weekly report</title>", self.read(book))
+        self.assertIn("Later still", self.read(book))
+
+    def test_a_booklet_page_moves_the_rail_aside_for_the_sidebar(self):
+        self.run_herald(self.path("latest.md"), self.path("week.md"))
+        booked = self.read(self.member("week.md"))
+        self.assertNotIn(herald.RAIL_QUERY, booked)
+        # The stylesheet and the script switch to the rail at one width.
+        self.assertEqual(booked.count(herald.BOOK_RAIL_QUERY), 3)
+        self.assertIn("window.matchMedia('%s')" % herald.BOOK_RAIL_QUERY, booked)
+        self.assertNotIn("book-nav", self.read(self.run_herald(
+            self.path("week.md")).stdout.splitlines()[0]))
+
+    def test_a_member_page_is_its_lone_page_plus_the_sidebar(self):
         alone = self.run_herald(self.path("same-day.md"))
         self.assertEqual(alone.returncode, 0, alone.stderr)
         page_path = alone.stdout.splitlines()[0]
         self.assertEqual(page_path, self.lone("same-day.md"))
         lone = self.read(page_path)
-        self.assertNotIn("book-back", lone)
+        self.assertNotIn("book-nav", lone)
         self.run_herald(self.path("same-day.md"), self.path("loose.md"))
         # The booklet has a page of its own for the file; the lone page is
         # left exactly as it was.
         self.assertEqual(self.read(page_path), lone)
         booked = self.read(self.member("same-day.md"))
-        self.assertIn("Back to contents", booked)
-        stripped = re.sub(r'<nav class="book-back">.*?</nav>\n?', "", booked).replace(
-            herald.BOOK_BACK_CSS, "").replace(
+        self.assertIn('<nav class="book-nav"', booked)
+        stripped = re.sub(r'<nav class="book-nav".*?</nav>\n?', "", booked).replace(
+            herald.BOOK_NAV_CSS, "").replace(herald.BOOK_NAV_JS, "").replace(
+            herald.BOOK_RAIL_QUERY, herald.RAIL_QUERY).replace(
             os.path.basename(self.member("same-day.md"))[:-5],
             herald.md_channel(self.path("same-day.md")))
         self.assertEqual(unstamped(stripped), unstamped(lone))
@@ -1236,7 +1287,7 @@ class Booklet(unittest.TestCase):
         self.assertEqual(len(res.stdout.splitlines()), 2)
         self.assertFalse(glob_pages(self.home, "book-*"))
 
-    def test_the_same_set_is_the_same_contents_page_and_it_reloads(self):
+    def test_the_same_set_is_the_same_booklet_page_and_it_reloads(self):
         a = self.run_herald(self.path("week.md"), self.path("loose.md"), "--title", "Two")
         b = self.run_herald(os.path.relpath(self.path("loose.md")), self.path("week.md"))
         self.assertEqual(a.stdout.splitlines()[0], b.stdout.splitlines()[0])
@@ -1244,14 +1295,15 @@ class Booklet(unittest.TestCase):
                             self.run_herald(self.src).stdout.splitlines()[0])
         self.assertNotEqual(self.run_herald(self.src).stdout.splitlines()[0],
                             self.run_herald(self.src, "--recursive").stdout.splitlines()[0])
-        contents = a.stdout.splitlines()[0]
-        page = self.read(contents)
-        self.assertIn("<h1>reports</h1>", page)  # b had no --title
+        book = a.stdout.splitlines()[0]
+        page = self.read(book)
+        self.assertIn('<div class="book-name">reports</div>', page)  # b had no --title
         ver = re.search(r'verUrl: "([^"]+)", pollMs: 1500', page).group(1)
+        self.assertEqual(ver, os.path.basename(book)[:-5] + ".ver.js")
         version = re.search(r'version: "([0-9a-f]{16})"', page).group(1)
-        self.assertEqual(self.read(os.path.join(os.path.dirname(contents), ver)),
+        self.assertEqual(self.read(os.path.join(os.path.dirname(book), ver)),
                          'heraldVersion("%s");\n' % version)
-        self.assertIn("<title>Two</title>", self.read(self.run_herald(
+        self.assertIn('<div class="book-name">Two</div>', self.read(self.run_herald(
             self.path("week.md"), self.path("loose.md"), "--title", "Two").stdout.splitlines()[0]))
 
     def test_nothing_is_written_beside_the_sources(self):
@@ -1298,9 +1350,12 @@ class Booklet(unittest.TestCase):
         self.assertNotEqual(first, second)
         in_first, in_second = self.read(self.member("a.md", first)), self.read(self.member("a.md", second))
         self.assertNotEqual(self.member("a.md", first), self.member("a.md", second))
-        # Each page's way back, and its links, belong to its own booklet.
-        self.assertIn('<a href="%s">&larr; Back to contents</a>' % os.path.basename(first), in_first)
-        self.assertIn('<a href="%s">&larr; Back to contents</a>' % os.path.basename(second), in_second)
+        # Each page's sidebar, and its links, belong to its own booklet.
+        for page, book, count in ((in_first, first, 5 + 3), (in_second, second, 2)):
+            rows = self.sidebar(page)
+            self.assertEqual(len(rows), count)
+            self.assertIn(os.path.basename(self.member("b.md", book)), [r[0] for r in rows])
+            self.assertEqual([r[0] for r in rows if r[2]], [os.path.basename(self.member("a.md", book))])
         self.assertIn('<a href="%s">same</a>' % os.path.basename(self.member("sub/same.md", first)),
                       in_first)
         self.assertIn("[same](sub/same.md)", in_second)
@@ -1308,8 +1363,9 @@ class Booklet(unittest.TestCase):
         self.assertIn('<a href="%s">b</a>' % os.path.basename(self.member("b.md", first)), in_first)
 
     def test_a_lone_render_refreshes_the_booklets_that_hold_the_file(self):
-        contents = self.run_herald(self.src, "--recursive").stdout.splitlines()[0]
+        front = self.run_herald(self.src, "--recursive").stdout.splitlines()[0]
         pair = self.run_herald(self.path("week.md"), self.path("loose.md")).stdout.splitlines()[0]
+        audit_before = self.read(self.member("older/audit.md", front))
         apart = self.run_herald(self.path("latest.md"), self.path("loose.md")).stdout.splitlines()[0]
         apart_page = self.read(apart)
         with open(self.path("week.md"), "a", encoding="utf-8") as fh:
@@ -1319,25 +1375,30 @@ class Booklet(unittest.TestCase):
         # The lone page is the lone page, as it always was.
         self.assertEqual(res.stdout.splitlines()[0], self.lone("week.md"))
         lone = self.read(self.lone("week.md"))
-        self.assertNotIn("book-back", lone)
+        self.assertNotIn("book-nav", lone)
         self.assertIn("[the latest](latest.md) again", lone)
-        for book in (contents, pair):
+        for book in (front, pair):
             self.assertIn("herald: also refreshed its page in booklet '%s'"
                           % os.path.basename(book)[:-5], res.stdout)
         # A booklet without the file is not touched.
         self.assertNotIn(os.path.basename(apart)[:-5], res.stdout)
         self.assertEqual(self.read(apart), apart_page)
-        # The booklet's page of it is current and keeps its way back and links.
-        booked = self.read(self.member("week.md", contents))
+        # The booklet's page of it is current and keeps its sidebar and links.
+        booked = self.read(self.member("week.md", front))
         self.assertIn("Amended", booked)
-        self.assertIn('<a href="%s">&larr; Back to contents</a>' % os.path.basename(contents), booked)
+        self.assertEqual(len(self.sidebar(booked)), 5)
         self.assertIn('<a href="%s">the latest</a>' % os.path.basename(
-            self.member("latest.md", contents)), booked)
+            self.member("latest.md", front)), booked)
         self.assertIn("[the latest](latest.md) again", self.read(self.member("week.md", pair)))
-        # And its row on the contents page moved to its new date, on top.
-        rows = self.contents_rows(self.read(contents))
-        self.assertEqual((rows[0][1], rows[0][3]), (self.path("week.md"), "2026-12-23"))
-        self.assertIn("<p>5 files</p>", self.read(contents))
+        # Its entry moved to its new date, on top, in every page's sidebar,
+        # and the booklet's own page shows it now that it is the newest.
+        for page in (front, self.member("week.md", front),
+                     self.member("older/audit.md", front)):
+            rows = self.rows(self.read(page), front)
+            self.assertEqual((rows[0][0], rows[0][6]), (self.path("week.md"), "2026-12-23"), page)
+        self.assertNotEqual(self.read(self.member("older/audit.md", front)), audit_before)
+        self.assertIn("Amended", self.read(front))
+        self.assertIn('<div class="book-count">5 files</div>', self.read(front))
         # What the booklet holds is kept under HERALD_HOME, not beside the files.
         self.assertTrue(glob_pages(self.home, "book-reports-*.book.json"))
 
@@ -1349,8 +1410,8 @@ class Booklet(unittest.TestCase):
 
     def test_a_living_file_is_dated_by_its_newest_entry(self):
         self.write("log.md", "# Log\n\n## 2026-11-01 Start\n\nx\n\n## 2026-12-23 Latest\n\ny\n")
-        rows = self.contents_rows(self.read(self.run_herald(self.src).stdout.splitlines()[0]))
-        self.assertEqual((rows[0][1], rows[0][3]), (self.path("log.md"), "2026-12-23"))
+        rows = self.rows(self.read(self.run_herald(self.src).stdout.splitlines()[0]))
+        self.assertEqual((rows[0][0], rows[0][6]), (self.path("log.md"), "2026-12-23"))
         # Newest first in the file, the same answer; the time counts on the day.
         entry = herald.booklet_entry(self.path("log.md"), "# Log\n\n## 2026-12-23 10:00 B\n\n"
                                                           "## 2026-12-23 09:00 A\n\n## 2026-11-01 Old\n")
@@ -1403,10 +1464,10 @@ class Booklet(unittest.TestCase):
         # A line break is a space between the words either side of it.
         self.assertEqual(summary("# T\n\nLine one<br>line two\n"), "Line one line two")
         self.assertEqual(summary("# T\n\nLine one <wbr> line two\n"), "Line one line two")
-        rows = self.contents_rows(self.read(self.run_herald(
+        rows = self.rows(self.read(self.run_herald(
             self.path("week.md"), self.write_get("inline.md", "# Inline\n\n<b>Status:</b> shipped "
                                                  "today.\n")).stdout.splitlines()[0]))
-        self.assertEqual(html.unescape({r[1]: r for r in rows}[self.path("inline.md")][5]),
+        self.assertEqual(html.unescape({r[0]: r for r in rows}[self.path("inline.md")][2]),
                          "Status: shipped today.")
 
     def write_get(self, name, text):
@@ -1418,36 +1479,36 @@ class Booklet(unittest.TestCase):
         for name in glob_pages(self.home, pattern):
             os.utime(os.path.join(self.home, "pages", name), (stamp, stamp))
 
-    def test_member_pages_live_as_long_as_their_contents_page(self):
+    def test_member_pages_live_as_long_as_their_booklets_page(self):
         a, b = self.path("latest.md"), self.path("week.md")
-        contents = self.run_herald(a, b).stdout.splitlines()[0]
+        front = self.run_herald(a, b).stdout.splitlines()[0]
         self.age("book-*", 19)
-        # A lone render of one file refreshes the contents and that one page;
-        # the other page stays while the contents page lists it.
+        # A lone render of the newest file refreshes the booklet's page and
+        # that file's; the other page stays while the sidebar lists it.
         res = self.run_herald(a)
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertTrue(os.path.isfile(contents))
+        self.assertTrue(os.path.isfile(front))
         for name in ("latest.md", "week.md"):
-            self.assertTrue(os.path.isfile(self.member(name, contents)), name)
+            self.assertTrue(os.path.isfile(self.member(name, front)), name)
         pages = os.path.join(self.home, "pages")
-        rows = self.contents_rows(self.read(contents))
+        rows = self.sidebar(self.read(front))
         self.assertEqual(len(rows), 2)
         for href, *_ in rows:
             self.assertTrue(os.path.isfile(os.path.join(pages, urllib.parse.unquote(href))), href)
-        self.assertIn('href="%s"' % os.path.basename(self.member("week.md", contents)),
-                      self.read(self.member("latest.md", contents)))
+        self.assertIn('href="%s"' % os.path.basename(self.member("week.md", front)),
+                      self.read(self.member("latest.md", front)))
 
     def test_a_booklet_ages_out_whole(self):
         a, b = self.path("week.md"), self.path("loose.md")
-        contents = self.run_herald(a, b).stdout.splitlines()[0]
+        front = self.run_herald(a, b).stdout.splitlines()[0]
         kept = self.run_herald(self.path("latest.md"), b).stdout.splitlines()[0]
-        # Its contents page is old but one member page was touched since: all
+        # Its own page is old but one member page was touched since: all
         # of it goes, record included, and nothing else does.
-        self.age(os.path.basename(contents)[:-5] + "*", 19)
-        os.utime(self.member("week.md", contents))
+        self.age(os.path.basename(front)[:-5] + "*", 19)
+        os.utime(self.member("week.md", front))
         self.run_herald(self.path("same-day.md"))
         self.assertFalse([n for n in glob_pages(self.home, "*")
-                          if n.startswith(os.path.basename(contents)[:-5])])
+                          if n.startswith(os.path.basename(front)[:-5])])
         self.assertTrue(os.path.isfile(kept))
         self.assertTrue(os.path.isfile(self.member("loose.md", kept)))
         self.assertTrue(os.path.isfile(self.lone("same-day.md")))
@@ -1458,7 +1519,7 @@ class Booklet(unittest.TestCase):
         res = self.run_herald(self.src)
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn("herald: skipped %s: not UTF-8" % self.path("latin.md"), res.stderr)
-        self.assertIn("<p>4 files</p>", self.read(res.stdout.splitlines()[0]))
+        self.assertIn('<div class="book-count">4 files</div>', self.read(res.stdout.splitlines()[0]))
         for args in ([self.path("latin.md"), self.path("week.md")], [self.path("latin.md")]):
             res = self.run_herald(*args)
             self.assertNotEqual(res.returncode, 0)
@@ -1838,9 +1899,9 @@ class DebugPortCheck(unittest.TestCase):
             fh.write("# Other\n")
         first = self.open_booklet(self.notes, other)
         self.assertEqual(len(self.opened), 1)
-        contents = first.splitlines()[0]
-        # The reader follows a row: the same tab now shows a member page.
-        book = os.path.basename(contents)[:-len(".html")]
+        front = first.splitlines()[0]
+        # The reader follows a sidebar link: the same tab now shows a member page.
+        book = os.path.basename(front)[:-len(".html")]
         member = os.path.join(herald.CACHE_DIR, herald.member_channel(book, other) + ".html")
         self.server.targets[0]["url"] = herald.file_url(member) + "#herald"
         second = self.open_booklet(self.notes, other)
@@ -1853,8 +1914,8 @@ class DebugPortCheck(unittest.TestCase):
         other = os.path.join(self.dir, "other.md")
         with open(other, "w", encoding="utf-8") as fh:
             fh.write("# Other\n")
-        contents = self.open_booklet(self.notes, other).splitlines()[0]
-        book = os.path.basename(contents)[:-len(".html")]
+        front = self.open_booklet(self.notes, other).splitlines()[0]
+        book = os.path.basename(front)[:-len(".html")]
         stranger = os.path.join(herald.CACHE_DIR, book + "x--other-00000000.html")
         self.server.targets[0]["url"] = herald.file_url(stranger) + "#herald"
         self.assertIn("was closed; reopening", self.open_booklet(self.notes, other))
@@ -1882,8 +1943,8 @@ class DebugPortCheck(unittest.TestCase):
         other = os.path.join(self.dir, "other.md")
         with open(other, "w", encoding="utf-8") as fh:
             fh.write("# Other\n")
-        contents = self.open_booklet(self.notes, other).splitlines()[0]
-        book = os.path.basename(contents)[:-len(".html")]
+        front = self.open_booklet(self.notes, other).splitlines()[0]
+        book = os.path.basename(front)[:-len(".html")]
         member = os.path.join(herald.CACHE_DIR, herald.member_channel(book, self.notes) + ".html")
         self.server.targets[0]["url"] = herald.file_url(member) + "#herald"
         out = self.open_page()
@@ -1896,12 +1957,29 @@ class DebugPortCheck(unittest.TestCase):
         state = herald.channel_paths(herald.md_channel(self.notes))[2]
         self.assertFalse(herald.read_state(state).get("window_open"))
 
+    def test_a_lone_open_takes_a_booklet_tab_on_its_own_page_while_the_file_is_newest(self):
+        other = os.path.join(self.dir, "other.md")
+        with open(other, "w", encoding="utf-8") as fh:
+            fh.write("# Other\n\n## 2026-09-01 Older\n\ny\n")
+        book = self.open_booklet(self.notes, other).splitlines()[0]
+        # The booklet's own page shows its newest file, this one.
+        self.server.targets[0]["url"] = herald.file_url(book) + "#herald"
+        out = self.open_page()
+        self.assertEqual((len(self.opened), self.server.activated), (1, ["T1"]))
+        self.assertIn("as its page in booklet '%s'" % os.path.basename(book)[:-5], out)
+        # Once another file is newer, that page shows it, not this one.
+        with open(other, "a", encoding="utf-8") as fh:
+            fh.write("\n## 2026-11-01 Newer\n\nz\n")
+        self.open_booklet(self.notes, other)
+        self.assertIn("opened in", self.open_page())
+        self.assertEqual(len(self.opened), 2)
+
     def test_a_lone_open_naming_its_page_opens_that_page(self):
         other = os.path.join(self.dir, "other.md")
         with open(other, "w", encoding="utf-8") as fh:
             fh.write("# Other\n")
-        contents = self.open_booklet(self.notes, other).splitlines()[0]
-        book = os.path.basename(contents)[:-len(".html")]
+        front = self.open_booklet(self.notes, other).splitlines()[0]
+        book = os.path.basename(front)[:-len(".html")]
         member = os.path.join(herald.CACHE_DIR, herald.member_channel(book, self.notes) + ".html")
         self.server.targets[0]["url"] = herald.file_url(member) + "#herald"
         target = os.path.join(self.dir, "x.html")
@@ -1924,8 +2002,8 @@ class DebugPortCheck(unittest.TestCase):
         other = os.path.join(self.dir, "other.md")
         with open(other, "w", encoding="utf-8") as fh:
             fh.write("# Other\n")
-        contents = self.open_booklet(self.notes, other).splitlines()[0]
-        book = os.path.basename(contents)[:-len(".html")]
+        front = self.open_booklet(self.notes, other).splitlines()[0]
+        book = os.path.basename(front)[:-len(".html")]
         member = os.path.join(herald.CACHE_DIR, herald.member_channel(book, other) + ".html")
         self.server.targets[0]["url"] = herald.file_url(member) + "#herald"
         self.assertIn("opened in", self.open_page())

@@ -67,25 +67,34 @@ whether the debug port answers.
   when they change; anything else is never copied. Pages untouched for 14 days
   are pruned on every render. Web images are shown as links, never loaded.
 - **Booklets.** Several Markdown files, or a folder of them (`--recursive` for
-  its subfolders), render as a contents page
-  `~/.herald/pages/book-<name>-<hash>.html`, keyed by the folder or the sorted
-  set of absolute paths. One row per file, newest first: date (a date in the
-  `# ` heading, else the newest dated section, else frontmatter `date:`, else
-  mtime), title (`# ` heading, else frontmatter `title:`, else file name),
-  first line of prose (block-level HTML lines skipped; inline tags on a prose
-  line dropped, their text kept). Each file renders to a page of
-  its own in this booklet, `book-<name>-<hash>--<file>-<hash>.html`: its lone
-  page plus a "Back to contents" link, with links between files in the set
-  pointing at this booklet's pages. A file in two booklets has a page in each.
-  A lone render of a file keeps writing its usual `md-<name>-<hash>.html`,
-  unchanged, and also refreshes its page and contents row in every booklet
-  that holds it (recorded in `book-<name>-<hash>.book.json` under
-  `~/.herald/pages`, never beside the sources). `--open` counts a tab on any of
-  the booklet's pages (matched by the files it records) as its tab, and a lone
-  `--open` of a file counts a booklet tab on that file's page as its tab
-  (not with `--out` or `--channel`: a named page opens itself). A
-  booklet's pages are pruned with its contents page, never before it. A folder's non-UTF-8 file is skipped with a
-  note. One file is never a booklet.
+  its subfolders), render as a booklet keyed by the folder or the sorted set
+  of absolute paths. Each file renders to a page of its own in this booklet,
+  `book-<name>-<hash>--<file>-<hash>.html`: its lone page plus a left sidebar,
+  docs-site style, with links between files in the set pointing at this
+  booklet's pages. The sidebar has the booklet's title, then one link per
+  file, newest first: title, with the date beneath (a date in the `# `
+  heading, else the newest dated section, else frontmatter `date:`, else
+  mtime), and the first line of prose as its tooltip (block-level HTML lines
+  skipped; inline tags on a prose line dropped, their text kept); the title
+  is the `# ` heading, else frontmatter `title:`, else the file name. The file
+  on the page is marked `aria-current`. The booklet's own page,
+  `~/.herald/pages/book-<name>-<hash>.html`, shows the newest file. On a wide
+  window the sidebar is a fixed column that scrolls by itself and the
+  timeline rail moves to the right of the column from 1200px; under 900px
+  the sidebar folds into a Contents toggle above the header, closed. A file
+  in two booklets has a page in each. A lone render of a file keeps writing
+  its usual `md-<name>-<hash>.html`, unchanged, and also refreshes its page in
+  every booklet that holds it (recorded in `book-<name>-<hash>.book.json`
+  under `~/.herald/pages`, never beside the sources); when its sidebar entry
+  changes, the booklet's other pages are rendered again from their files so
+  every sidebar agrees, and the booklet's own page follows whenever it shows
+  that file. `--open` counts a tab on any of the booklet's pages (matched by
+  the files it records) as its tab, and a lone `--open` of a file counts a
+  booklet tab showing that file (its page there, or the booklet's own page
+  while the file is the newest) as its tab (not with `--out` or `--channel`:
+  a named page opens itself). A booklet's pages are pruned with its own page,
+  never before it. A folder's non-UTF-8 file is skipped with a note. One file
+  is never a booklet.
 - **Hot reload.** Each render writes a `<page>.ver.js` marker after the page;
   an open tab loads it as a script every 1.5 s and reloads on a new version,
   unless a draft box has been edited, in which case it offers the reload.
