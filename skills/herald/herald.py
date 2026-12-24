@@ -2428,12 +2428,19 @@ BLOCK_TAGS = (
     "textarea|tfoot|th|thead|title|tr|track|ul")
 HTML_LINE = re.compile(r"<!--|</[A-Za-z]|<(?:%s)(?:\s|/?>|$)" % BLOCK_TAGS, re.IGNORECASE)
 # Only HTML's own inline tags go: "Press <Enter>" or "HashMap<String>" is
-# prose, shown as written on the file's own page, so it stays.
+# prose, shown as written on the file's own page, so it stays. So is a tag
+# name with no closing tag on the line ("<Button>", "List<A>", "Press <b> to
+# bold"): one that has none of its own (VOID_TAGS) goes unpaired, as does a
+# comment.
 INLINE_TAGS = (
     "a|abbr|acronym|audio|b|bdi|bdo|big|br|button|canvas|cite|code|data|del|dfn|em|embed|"
     "font|i|img|input|ins|kbd|label|mark|meter|object|picture|progress|q|rp|rt|ruby|s|samp|"
     "select|small|source|span|strike|strong|sub|sup|svg|time|tt|u|var|video|wbr")
-INLINE_TAG = re.compile(r"<!--.*?-->|</?(?:%s)(?:\s[^<>]*)?/?>" % INLINE_TAGS, re.IGNORECASE)
+INLINE_TAG = re.compile(r"<!--.*?-->|</?(%s)(?:\s[^<>]*)?/?>" % INLINE_TAGS, re.IGNORECASE)
+CLOSE_TAG = re.compile(r"</(%s)\s*>" % INLINE_TAGS, re.IGNORECASE)
+VOID_TAGS = ("br", "wbr", "img", "input", "embed", "source")
+# A line break reads as a space between the words either side of it.
+BREAK_TAGS = ("br", "wbr")
 # A member page's channel is its booklet's, this, then the file's own name and
 # hash: each booklet has its own copy of each file's page.
 MEMBER_SEP = "--"
@@ -2472,12 +2479,25 @@ def summary_line(sections):
 
 
 def strip_tags(text):
-    """A line without its inline HTML tags and comments, outside `code`."""
-    out, last = [], 0
+    """A line without its inline HTML tags and comments, outside `code`: a
+    non-void tag only when its closing tag is on the line too."""
+    prose, code, last = [], [], 0
     for m in markdown._CODE_SPAN.finditer(text):
-        out += [INLINE_TAG.sub("", text[last:m.start()]), m.group(0)]
+        prose.append(text[last:m.start()])
+        code.append(m.group(0))
         last = m.end()
-    return "".join(out) + INLINE_TAG.sub("", text[last:])
+    prose.append(text[last:])
+    closed = {name.lower() for part in prose for name in CLOSE_TAG.findall(part)}
+
+    def drop(m):
+        name = (m.group(1) or "").lower()
+        if name in BREAK_TAGS:
+            return " "
+        if not name or name in VOID_TAGS or name in closed:
+            return ""
+        return m.group(0)
+    prose = [re.sub(" {2,}", " ", INLINE_TAG.sub(drop, part)) for part in prose]
+    return "".join(p + c for p, c in zip(prose, code + [""]))
 
 
 def booklet_entry(path, md):

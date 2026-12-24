@@ -1383,8 +1383,15 @@ class Booklet(unittest.TestCase):
                          "Real text.")
         # A word in angle brackets that is no HTML tag is prose, kept as written.
         for prose in ("Press <Enter> to continue, use HashMap<String> here.",
-                      "Returns Option<Vec<u8>> on success."):
+                      "Returns Option<Vec<u8>> on success.",
+                      # So is a tag name with no closing tag on the line.
+                      "Return List<A> or Foo<S> or Bar<B> from it.",
+                      "Wrap it in a <Button> or a <Select> and return Promise<Data>.",
+                      "Press <b> to bold and <s> to strike."):
             self.assertEqual(summary("# T\n\n%s\n" % prose), prose)
+        # A line break is a space between the words either side of it.
+        self.assertEqual(summary("# T\n\nLine one<br>line two\n"), "Line one line two")
+        self.assertEqual(summary("# T\n\nLine one <wbr> line two\n"), "Line one line two")
         rows = self.contents_rows(self.read(self.run_herald(
             self.path("week.md"), self.write_get("inline.md", "# Inline\n\n<b>Status:</b> shipped "
                                                  "today.\n")).stdout.splitlines()[0]))
