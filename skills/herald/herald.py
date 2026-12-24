@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""loupe - render agent output as a local HTML review page and open it in the browser.
+"""herald - render agent output as a local HTML review page and open it in the browser.
 
 Usage:
-    python3 loupe.py notes.md [--out PATH] [--open] [--force]
-    python3 loupe.py payload.json [--open] [--out PATH] [--channel NAME]
-    cat payload.json | python3 loupe.py - [--open]
-    python3 loupe.py --extract PAGE.html > notes.md
-    python3 loupe.py --install-extension [PATH]
-    python3 loupe.py --which-browser
+    python3 herald.py notes.md [--out PATH] [--open] [--force]
+    python3 herald.py payload.json [--open] [--out PATH] [--channel NAME]
+    cat payload.json | python3 herald.py - [--open]
+    python3 herald.py --extract PAGE.html > notes.md
+    python3 herald.py --install-extension [PATH]
+    python3 herald.py --which-browser
 
 Writes the page and prints its path. Pass --open to also launch a browser,
 and only when the user has asked to see it. A Markdown file (.md, or any
@@ -17,7 +17,7 @@ payload renders the block list. --extract prints best-effort notes Markdown
 recovered from an existing page, for migrating it. --install-extension
 copies the tab group extension to where the browser loads it from.
 
-See loupe.md for the Markdown conventions and the payload schema.
+See herald.md for the Markdown conventions and the payload schema.
 """
 
 import contextlib
@@ -43,11 +43,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import extract  # noqa: E402
 import markdown  # noqa: E402
 
-# Everything loupe keeps lives under one folder: the pages, the browser
-# config, and the extension copy. LOUPE_HOME moves it (tests use it).
-LOUPE_HOME = os.path.abspath(os.path.expanduser(os.environ.get("LOUPE_HOME") or "~/.loupe"))
-CACHE_DIR = os.path.join(LOUPE_HOME, "pages")
-CONFIG_FILE = os.path.join(LOUPE_HOME, "config.json")
+# Everything herald keeps lives under one folder: the pages, the browser
+# config, and the extension copy. HERALD_HOME moves it (tests use it).
+HERALD_HOME = os.path.abspath(os.path.expanduser(os.environ.get("HERALD_HOME") or "~/.herald"))
+CACHE_DIR = os.path.join(HERALD_HOME, "pages")
+CONFIG_FILE = os.path.join(HERALD_HOME, "config.json")
 
 STATUS_LABELS = {
     "done": "done",
@@ -289,18 +289,18 @@ PAGE = """<!doctype html>
   }
   .facts dd a { color: var(--accent); }
 
-  #loupe-banner {
+  #herald-banner {
     position: fixed; right: 18px; bottom: 18px; z-index: 99;
     display: flex; align-items: center; gap: 12px;
     background: var(--panel); color: var(--text);
     border: 1px solid var(--accent); border-radius: 10px;
     padding: 11px 13px 11px 15px; box-shadow: var(--shadow);
     font-size: 13.5px; max-width: min(92vw, 380px);
-    animation: loupe-rise .18s ease-out;
+    animation: herald-rise .18s ease-out;
   }
-  @keyframes loupe-rise { from { opacity: 0; transform: translateY(6px); } }
-  #loupe-banner .msg { line-height: 1.4; }
-  #loupe-banner .msg small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+  @keyframes herald-rise { from { opacity: 0; transform: translateY(6px); } }
+  #herald-banner .msg { line-height: 1.4; }
+  #herald-banner .msg small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
 
   footer.page { margin-top: 32px; color: var(--faint); font-size: 12px; text-align: center; }
   kbd {
@@ -325,7 +325,7 @@ __BLOCKS__
 __FOOTER__
 </div>
 <script>
-var LOUPE = { version: "__VERSION__", verUrl: __VERURL__, pollMs: __POLLMS__ };
+var HERALD = { version: "__VERSION__", verUrl: __VERURL__, pollMs: __POLLMS__ };
 (function () {
   function fit(ta) {
     ta.style.height = 'auto';
@@ -422,7 +422,7 @@ var LOUPE = { version: "__VERSION__", verUrl: __VERURL__, pollMs: __POLLMS__ };
      version marker is delivered as executable JS rather than read as data.
      An edited draft is never discarded: the page offers the reload instead of
      taking it. */
-  var SCROLL_KEY = 'loupe:scroll:' + LOUPE.verUrl;
+  var SCROLL_KEY = 'herald:scroll:' + HERALD.verUrl;
 
   try {
     var saved = sessionStorage.getItem(SCROLL_KEY);
@@ -445,7 +445,7 @@ var LOUPE = { version: "__VERSION__", verUrl: __VERURL__, pollMs: __POLLMS__ };
   function offer() {
     if (banner) { return; }
     banner = document.createElement('div');
-    banner.id = 'loupe-banner';
+    banner.id = 'herald-banner';
     var msg = document.createElement('div');
     msg.className = 'msg';
     msg.innerHTML = 'A newer version is ready.<small>Your edits are still here. Reloading replaces them.</small>';
@@ -465,21 +465,21 @@ var LOUPE = { version: "__VERSION__", verUrl: __VERURL__, pollMs: __POLLMS__ };
     document.body.appendChild(banner);
   }
 
-  window.loupeVersion = function (v) {
-    if (!v || v === LOUPE.version) { return; }
+  window.heraldVersion = function (v) {
+    if (!v || v === HERALD.version) { return; }
     if (edited()) { offer(); } else { reload(); }
   };
 
   function poll() {
     if (document.visibilityState !== 'visible') { return; }
     var s = document.createElement('script');
-    s.src = LOUPE.verUrl + '?t=' + Date.now();
+    s.src = HERALD.verUrl + '?t=' + Date.now();
     s.onload = s.onerror = function () { s.remove(); };
     document.head.appendChild(s);
   }
 
-  if (LOUPE.pollMs > 0) {
-    setInterval(poll, LOUPE.pollMs);
+  if (HERALD.pollMs > 0) {
+    setInterval(poll, HERALD.pollMs);
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState === 'visible') { poll(); }
     });
@@ -1021,7 +1021,7 @@ GRAPH_CSS = """
   .gchip.g-5 { background: var(--panel); }
   #graph-overlay {
     position: fixed; inset: 0; z-index: 200; background: var(--bg);
-    display: flex; flex-direction: column; animation: loupe-rise .16s ease-out;
+    display: flex; flex-direction: column; animation: herald-rise .16s ease-out;
   }
   #graph-overlay .obar {
     display: flex; align-items: center; gap: 12px;
@@ -1302,7 +1302,7 @@ ACTION_CSS = """
 ACTION_JS = """
 (function () {
   /* A jump between Waiting on you and a draft scrolls there, as the timeline
-     does, and leaves the location hash alone: #loupe is the marker the tab
+     does, and leaves the location hash alone: #herald is the marker the tab
      group extension keys on. */
   document.addEventListener('click', function (e) {
     if (e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) { return; }
@@ -1492,7 +1492,7 @@ def build(payload, ver_url="", poll_ms=0, assets=None):
 
 
 def _build(payload, ver_url, poll_ms):
-    title = payload.get("title") or "Loupe"
+    title = payload.get("title") or "Herald"
     blocks = payload.get("blocks") or []
 
     head = ['<header class="page">', "<h1>%s</h1>" % esc(title)]
@@ -1572,7 +1572,7 @@ def finish(title, head, rendered, footer, extra_css, extra_js, ver_url, poll_ms)
 TICKET_KEY = re.compile(r"\b([A-Z][A-Z0-9]+-\d+)\b")
 # A title naming a ticket key ("ABC-123 Fix the login") links the key when
 # this is set, to the tracker's browse URL the key is appended to.
-TICKET_URL = os.environ.get("LOUPE_TICKET_URL", "")
+TICKET_URL = os.environ.get("HERALD_TICKET_URL", "")
 FRONTMATTER = re.compile(r"\A---[ \t]*\n(.*?)\n---[ \t]*(?:\n|\Z)", re.S)
 NOTE_FENCE = markdown._FENCE  # one fence rule, so a fence closes where it renders closed
 # A draft fence is our own syntax, and its attributes are free text that may
@@ -1585,7 +1585,7 @@ NEXT_HEADING = re.compile(r"^\s*(?:waiting on you|next steps)\s*:?\s*$", re.I)
 # "**Key:** value", "**Key**: value", "**Key** value"; with a colon, the value may be empty.
 FACT_LINE = re.compile(r"^\*\*([^*]+?)(:?)\*\*(:?)(?:\s+(.*))?$")
 # Ids the page's own scripts and styles use; a section slug never takes one.
-RESERVED_IDS = ("loupe-timeline", "loupe-tip", "loupe-banner", "graph-overlay", "gtip")
+RESERVED_IDS = ("herald-timeline", "herald-tip", "herald-banner", "graph-overlay", "gtip")
 FENCE_ATTR = markdown.FENCE_ATTR
 SENT_FENCE = markdown.SENT_FENCE  # a record, not a draft: it stays in the Markdown
 HTML_COMMENT = re.compile(r"<!--.*?-->", re.S)
@@ -1632,96 +1632,96 @@ TIMELINE_CSS = """
     margin: -12px -20px 17px; padding: 12px 20px 10px;
     background: var(--bg); border-bottom: 1px solid var(--border);
   }
-  .wrap [id] { scroll-margin-top: calc(var(--loupe-head, 0px) + 64px); }
-  #loupe-timeline {
-    position: sticky; top: var(--loupe-head, 0px); z-index: 50;
+  .wrap [id] { scroll-margin-top: calc(var(--herald-head, 0px) + 64px); }
+  #herald-timeline {
+    position: sticky; top: var(--herald-head, 0px); z-index: 50;
     margin: -8px -20px 22px; padding: 8px 20px;
     background: var(--bg); border-bottom: 1px solid var(--border);
   }
-  #loupe-timeline summary {
+  #herald-timeline summary {
     display: flex; align-items: center; gap: 8px; cursor: pointer;
     list-style: none; font-size: 13px; padding: 3px 0; min-width: 0;
   }
-  #loupe-timeline summary::-webkit-details-marker { display: none; }
-  #loupe-timeline summary::before {
+  #herald-timeline summary::-webkit-details-marker { display: none; }
+  #herald-timeline summary::before {
     content: "\\25B8"; color: var(--faint); font-size: 11px; transition: transform .12s ease;
   }
-  #loupe-timeline details[open] summary::before { transform: rotate(90deg); }
-  #loupe-timeline summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
-  #loupe-timeline .tl-title {
+  #herald-timeline details[open] summary::before { transform: rotate(90deg); }
+  #herald-timeline summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+  #herald-timeline .tl-title {
     font-size: 11px; font-weight: 650; letter-spacing: .07em; text-transform: uppercase;
     color: var(--muted);
   }
-  #loupe-timeline .tl-count { flex: none; font-size: 11px; color: var(--faint); font-variant-numeric: tabular-nums; }
-  #loupe-timeline .tl-latest {
+  #herald-timeline .tl-count { flex: none; font-size: 11px; color: var(--faint); font-variant-numeric: tabular-nums; }
+  #herald-timeline .tl-latest {
     color: var(--faint); font-size: 12.5px; min-width: 0;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
-  #loupe-timeline .tl-latest::before { content: "\\00b7"; margin-right: 8px; }
-  #loupe-timeline .tl-days {
+  #herald-timeline .tl-latest::before { content: "\\00b7"; margin-right: 8px; }
+  #herald-timeline .tl-days {
     list-style: none; margin: 6px 0 4px; padding: 0 4px 0 0;
     max-height: 50vh; overflow-y: auto; overscroll-behavior: contain;
     scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent;
   }
   /* Date | line | events. The line is one 1px segment per day, joined into a
      single rule from the first day's node to the last event. */
-  #loupe-timeline .tl-day {
+  #herald-timeline .tl-day {
     position: relative; display: grid; grid-template-columns: 40px minmax(0, 1fr);
     column-gap: 15px; align-items: baseline;
   }
-  #loupe-timeline .tl-day:not(:last-child) { padding-bottom: 8px; }
-  #loupe-timeline .tl-day::before {
+  #herald-timeline .tl-day:not(:last-child) { padding-bottom: 8px; }
+  #herald-timeline .tl-day::before {
     content: ""; position: absolute; left: 47px; top: 0; bottom: 0;
     width: 1px; background: var(--border);
   }
-  #loupe-timeline .tl-day:first-child::before { top: 12px; }
-  #loupe-timeline .tl-day:last-child::before { bottom: 12px; }
-  #loupe-timeline .tl-day::after {
+  #herald-timeline .tl-day:first-child::before { top: 12px; }
+  #herald-timeline .tl-day:last-child::before { bottom: 12px; }
+  #herald-timeline .tl-day::after {
     content: ""; position: absolute; left: 45px; top: 10px;
     width: 5px; height: 5px; border-radius: 50%;
     background: var(--border-strong); box-shadow: 0 0 0 3px var(--bg);
   }
-  #loupe-timeline .tl-when {
+  #herald-timeline .tl-when {
     display: flex; flex-direction: column; text-align: right;
     font-size: 11.5px; line-height: 18px; color: var(--faint);
     font-variant-numeric: tabular-nums; white-space: nowrap;
   }
-  #loupe-timeline .tl-when:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 4px; }
-  #loupe-timeline .tl-age { font-size: 11px; line-height: 14px; }
+  #herald-timeline .tl-when:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 4px; }
+  #herald-timeline .tl-age { font-size: 11px; line-height: 14px; }
   /* The date's tooltip: the full date and time, one shared box. */
-  #loupe-timeline .tl-tip {
+  #herald-timeline .tl-tip {
     position: fixed; z-index: 60; max-width: 300px; padding: 6px 10px;
     background: var(--panel); color: var(--text);
     border: 1px solid var(--border-strong); border-radius: 8px; box-shadow: var(--shadow);
     font-size: 12px; line-height: 1.5; white-space: pre-line; pointer-events: none;
     visibility: hidden;
   }
-  #loupe-timeline .tl-tip.is-shown { visibility: visible; }
-  #loupe-timeline .tl-events { list-style: none; margin: 0; padding: 0; }
-  #loupe-timeline .tl-event { position: relative; }
-  #loupe-timeline .tl-item {
+  #herald-timeline .tl-tip.is-shown { visibility: visible; }
+  #herald-timeline .tl-events { list-style: none; margin: 0; padding: 0; }
+  #herald-timeline .tl-event { position: relative; }
+  #herald-timeline .tl-item {
     display: block; padding: 3px 8px;
     border-radius: 6px; color: var(--muted); text-decoration: none;
     font-size: 13px; line-height: 1.4;
     transition: background-color .12s ease, color .12s ease;
   }
-  #loupe-timeline .tl-label {
+  #herald-timeline .tl-label {
     display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
     overflow: hidden; overflow-wrap: anywhere;
   }
-  #loupe-timeline .tl-event.is-newest .tl-item,
-  #loupe-timeline .tl-item:hover { color: var(--text); }
-  #loupe-timeline .tl-item:hover { background: var(--panel); }
-  #loupe-timeline .tl-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  #herald-timeline .tl-event.is-newest .tl-item,
+  #herald-timeline .tl-item:hover { color: var(--text); }
+  #herald-timeline .tl-item:hover { background: var(--panel); }
+  #herald-timeline .tl-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   /* The one accent: a short bar over the line (and over a day's node) beside
      the section in view. */
-  #loupe-timeline .tl-event::before {
+  #herald-timeline .tl-event::before {
     content: ""; position: absolute; z-index: 1; left: -9px; top: 3px; bottom: 3px;
     width: 3px; border-radius: 2px; background: transparent;
     transition: background-color .15s ease;
   }
-  #loupe-timeline .tl-event.is-current::before { background: var(--accent); }
-  #loupe-timeline .tl-event.is-current .tl-item { color: var(--text); }
+  #herald-timeline .tl-event.is-current::before { background: var(--accent); }
+  #herald-timeline .tl-event.is-current .tl-item { color: var(--text); }
   .tl-flash { animation: tl-flash 1.8s ease-out; border-radius: 8px; }
   @keyframes tl-flash {
     0%, 35% { box-shadow: 0 0 0 4px var(--accent-soft), 0 0 0 5px var(--accent);
@@ -1729,21 +1729,21 @@ TIMELINE_CSS = """
     100% { box-shadow: 0 0 0 4px transparent, 0 0 0 5px transparent; }
   }
   @media (min-width: 1360px) {
-    .wrap [id] { scroll-margin-top: calc(var(--loupe-head, 0px) + 24px); }
-    #loupe-timeline {
+    .wrap [id] { scroll-margin-top: calc(var(--herald-head, 0px) + 24px); }
+    #herald-timeline {
       /* Narrower just past the breakpoint, so its right edge keeps 20px. */
       position: fixed; top: 40px; left: calc(50% + 426px); width: min(260px, calc(50% - 446px));
       margin: 0; padding: 0; border: 0; background: transparent;
     }
-    #loupe-timeline summary { cursor: default; pointer-events: none; padding: 0 0 4px 63px; }
-    #loupe-timeline summary::before, #loupe-timeline .tl-latest { display: none; }
-    #loupe-timeline .tl-days { max-height: calc(100vh - 116px); }
+    #herald-timeline summary { cursor: default; pointer-events: none; padding: 0 0 4px 63px; }
+    #herald-timeline summary::before, #herald-timeline .tl-latest { display: none; }
+    #herald-timeline .tl-days { max-height: calc(100vh - 116px); }
   }
   @media (max-width: 600px) {
-    header.page, #loupe-timeline { margin-left: -14px; margin-right: -14px; padding-left: 14px; padding-right: 14px; }
+    header.page, #herald-timeline { margin-left: -14px; margin-right: -14px; padding-left: 14px; padding-right: 14px; }
   }
   @media (prefers-reduced-motion: reduce) {
-    #loupe-timeline *, .tl-flash { transition: none; animation: none; }
+    #herald-timeline *, .tl-flash { transition: none; animation: none; }
   }
 """
 
@@ -1751,7 +1751,7 @@ TIMELINE_JS = """
 (function () {
   /* Read from the DOM rather than from data baked into the script, so the
      timeline is always exactly the dated sections on the page. The location
-     hash is never touched: #loupe is the marker the tab group extension
+     hash is never touched: #herald is the marker the tab group extension
      keys on. */
   var ISO = /^\\d{4}-\\d{2}-\\d{2}$/;
   var WIDE = window.matchMedia('(min-width: 1360px)');
@@ -1851,7 +1851,7 @@ TIMELINE_JS = """
   var newest = items[items.length - 1];
 
   var nav = document.createElement('nav');
-  nav.id = 'loupe-timeline';
+  nav.id = 'herald-timeline';
   nav.setAttribute('aria-label', 'Timeline');
   var box = document.createElement('details');
   box.open = WIDE.matches;
@@ -1889,7 +1889,7 @@ TIMELINE_JS = """
       var head = document.createElement('div');
       head.className = 'tl-when';
       head.tabIndex = 0;
-      head.setAttribute('aria-describedby', 'loupe-tip');
+      head.setAttribute('aria-describedby', 'herald-tip');
       var when = document.createElement('time');
       when.setAttribute('datetime', item.date);
       when.textContent = short(item.date);
@@ -1943,7 +1943,7 @@ TIMELINE_JS = """
   // near the bottom of the window) and kept inside the window.
   var tip = document.createElement('div');
   tip.className = 'tl-tip';
-  tip.id = 'loupe-tip';
+  tip.id = 'herald-tip';
   tip.setAttribute('role', 'tooltip');
   nav.appendChild(tip);
   function showTip(head) {
@@ -2039,7 +2039,7 @@ TIMELINE_JS = """
   // The pinned header's height, so the bar sticks below it and a section
   // scrolled to lands clear of it; a title that rewraps changes it.
   function headHeight() {
-    if (header) { document.documentElement.style.setProperty('--loupe-head', header.offsetHeight + 'px'); }
+    if (header) { document.documentElement.style.setProperty('--herald-head', header.offsetHeight + 'px'); }
   }
   headHeight();
   window.addEventListener('resize', headHeight);
@@ -2061,7 +2061,7 @@ TIMELINE_JS = """
 
 
 def warn(msg):
-    print("loupe: %s" % msg, file=sys.stderr)
+    print("herald: %s" % msg, file=sys.stderr)
 
 
 def _strip_comments(md):
@@ -2253,7 +2253,7 @@ def build_notes(md, name="", ver_url="", poll_ms=0, assets=None):
 
 def _build_notes(md, name, ver_url, poll_ms):
     title, facts, sections = parse_notes(md)
-    title = title or name or "Loupe"
+    title = title or name or "Herald"
     key = TICKET_KEY.search(title) if TICKET_URL else None
 
     # Quick copies of the title and the ticket link, for pasting elsewhere.
@@ -2390,7 +2390,7 @@ def channel_paths(channel):
 def out_paths(out):
     """An --out page behaves like a channel: it hot-reloads and keeps one tab.
 
-    Its marker and state sit in a hidden .loupe/ folder beside it, so a
+    Its marker and state sit in a hidden .herald/ folder beside it, so a
     tracked folder gains one directory to ignore rather than two stray files
     per page. Without them every rewrite left the open tab stale and every
     --open launched another tab.
@@ -2398,7 +2398,7 @@ def out_paths(out):
     page = os.path.abspath(out)
     folder, name = os.path.split(page)
     stem = name[:-5] if name.endswith(".html") else name
-    side = os.path.join(folder, ".loupe")
+    side = os.path.join(folder, ".herald")
     return page, os.path.join(side, stem + ".ver.js"), os.path.join(side, stem + ".state.json")
 
 
@@ -2451,7 +2451,7 @@ def prune():
 
 
 # ---- the browser ------------------------------------------------------------
-# Two platforms, one behaviour: the page opens as a tab carrying the #loupe
+# Two platforms, one behaviour: the page opens as a tab carrying the #herald
 # marker, a tab already showing it is found through the debug browser's
 # DevTools HTTP endpoint (/json/list) and brought forward instead of opened
 # again, and when that endpoint cannot be reached the state file is trusted.
@@ -2465,14 +2465,14 @@ def prune():
 
 MAC = sys.platform == "darwin"
 WSL = not MAC and ("microsoft" in platform.release().lower() or bool(os.environ.get("WSL_DISTRO_NAME")))
-DEBUG_PORT = os.environ.get("LOUPE_DEBUG_PORT") or ("9223" if WSL else "9222")
+DEBUG_PORT = os.environ.get("HERALD_DEBUG_PORT") or ("9223" if WSL else "9222")
 MAC_BROWSERS = ("Microsoft Edge Dev", "Microsoft Edge")
 
 # Chrome and Edge cannot put a tab in a group from the command line, so the
 # page opens as a plain tab carrying this hash, and the extension in
-# extension/ moves every tab that has it into the one "Loupe Artifacts" group.
+# extension/ moves every tab that has it into the one "Herald Artifacts" group.
 # The hash is inert to the page itself and survives its hot reload.
-LOUPE_MARKER = "#loupe"
+HERALD_MARKER = "#herald"
 EXTENSION_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "extension")
 
 
@@ -2503,8 +2503,8 @@ def resolve_browser():
     """(browser, why). browser is an app name on macOS and a command
     elsewhere; None means the platform default (on macOS the system default
     browser, on WSL Windows Chrome)."""
-    if os.environ.get("LOUPE_BROWSER"):
-        return os.environ["LOUPE_BROWSER"], "LOUPE_BROWSER"
+    if os.environ.get("HERALD_BROWSER"):
+        return os.environ["HERALD_BROWSER"], "HERALD_BROWSER"
     configured = configured_browser()
     if configured:
         return configured, CONFIG_FILE
@@ -2515,7 +2515,7 @@ def resolve_browser():
                 if os.path.isdir(app):
                     return name, "%s is installed" % app
         return None, "neither %s is installed" % " nor ".join(MAC_BROWSERS)
-    return None, "no LOUPE_BROWSER or config browser set"
+    return None, "no HERALD_BROWSER or config browser set"
 
 
 CHROME_PATHS = (
@@ -2570,14 +2570,14 @@ def windows_env(name):
 # On WSL, when the dedicated debug Chrome is running, open pages there so
 # agents can see them. A bare chrome.exe call always lands in the everyday
 # profile; passing that instance's --user-data-dir hands the URL to the
-# running debug instance instead. Its folder is LOUPE_PROFILE_DIR, else
+# running debug instance instead. Its folder is HERALD_PROFILE_DIR, else
 # %USERPROFILE%\ChromeDebug. Detected by asking the debug Chrome itself for
 # its pages (debug_targets); failing that, by a listener on its debug port via
 # Windows-side netstat (WSL cannot see Windows loopback), tried twice since
 # cmd.exe starts slowly under memory pressure. stdin is /dev/null so cmd.exe
 # cannot eat a caller's input. Landing in the everyday profile is said on
 # stderr, never silent.
-PROFILE_DIR = os.environ.get("LOUPE_PROFILE_DIR", "")
+PROFILE_DIR = os.environ.get("HERALD_PROFILE_DIR", "")
 
 
 def debug_profile_dir():
@@ -2610,11 +2610,11 @@ def debug_profile_args():
         needle = "127.0.0.1:%s " % DEBUG_PORT
         if any(needle in line and "LISTENING" in line for line in out.splitlines()):
             return args
-        print("loupe: warning: the debug Chrome is not listening on port %s, so this "
+        print("herald: warning: the debug Chrome is not listening on port %s, so this "
               "page opens outside the debug profile, in the everyday Chrome."
               % DEBUG_PORT, file=sys.stderr)
         return []
-    print("loupe: warning: could not tell whether the debug Chrome is running (DevTools "
+    print("herald: warning: could not tell whether the debug Chrome is running (DevTools "
           "on port %s unreachable, netstat probe failed twice: %s), so this page opens "
           "outside the debug profile, in the everyday Chrome."
           % (DEBUG_PORT, type(failure).__name__), file=sys.stderr)
@@ -2662,7 +2662,7 @@ def debug_targets():
 
 
 def url_key(url):
-    """A file URL reduced to what names the file: no #loupe marker, no query."""
+    """A file URL reduced to what names the file: no #herald marker, no query."""
     parts = urllib.parse.urlsplit(url)
     return (parts.scheme.lower(), parts.netloc.lower(), urllib.parse.unquote(parts.path))
 
@@ -2704,7 +2704,7 @@ def open_in_browser(path):
     debug browser, whose tabs debug_targets can see, else "default". opener
     is None when nothing could open it.
     """
-    url = file_url(path) + LOUPE_MARKER
+    url = file_url(path) + HERALD_MARKER
     quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
     browser, _ = resolve_browser()
 
@@ -2736,7 +2736,7 @@ def open_in_browser(path):
         if shutil.which(cmd):
             try:
                 subprocess.run([cmd, path], check=True, **quiet)
-                print("loupe: Chrome not found, opened with %s (likely a tab)" % cmd,
+                print("herald: Chrome not found, opened with %s (likely a tab)" % cmd,
                       file=sys.stderr)
                 return cmd, "default"
             except subprocess.CalledProcessError:
@@ -2747,13 +2747,13 @@ def open_in_browser(path):
 def default_extension_home():
     """Where the browser loads the extension from.
 
-    On WSL, %LOCALAPPDATA%\\loupe\\extension: a copy on the Windows disk
+    On WSL, %LOCALAPPDATA%\\herald\\extension: a copy on the Windows disk
     rather than a \\\\wsl.localhost path, because the browser reads an
     unpacked extension at every start, and a path into WSL is only there
-    while the distro is running. Elsewhere, extension/ under LOUPE_HOME.
+    while the distro is running. Elsewhere, extension/ under HERALD_HOME.
     """
     if not WSL:
-        return os.path.join(LOUPE_HOME, "extension")
+        return os.path.join(HERALD_HOME, "extension")
     win = windows_env("LOCALAPPDATA")
     if not win:
         return None
@@ -2762,7 +2762,7 @@ def default_extension_home():
                                capture_output=True, text=True).stdout.strip()
     except (subprocess.CalledProcessError, OSError):
         return None
-    return os.path.join(local, "loupe", "extension") if local else None
+    return os.path.join(local, "herald", "extension") if local else None
 
 
 def install_extension(dest=None):
@@ -2770,7 +2770,7 @@ def install_extension(dest=None):
     it is the user's step: this never drives their browser."""
     dest = dest or default_extension_home()
     if not dest:
-        sys.exit("loupe: cannot find %LOCALAPPDATA%; pass a destination: "
+        sys.exit("herald: cannot find %LOCALAPPDATA%; pass a destination: "
                  "--install-extension PATH")
     os.makedirs(dest, exist_ok=True)
     for name in sorted(os.listdir(EXTENSION_DIR)):
@@ -2784,7 +2784,7 @@ def install_extension(dest=None):
             pass
     page = "edge://extensions" if MAC else "chrome://extensions"
     print(shown)
-    print("loupe: extension copied. First time: open %s, turn on Developer mode, "
+    print("herald: extension copied. First time: open %s, turn on Developer mode, "
           "Load unpacked, pick the folder above, then in its Details turn on Allow "
           "access to file URLs. After an update: press its reload icon." % page)
 
@@ -2824,7 +2824,7 @@ def main():
     if "--extract" in args:
         i = args.index("--extract")
         if i + 1 >= len(args):
-            sys.exit("loupe: --extract needs a page path")
+            sys.exit("herald: --extract needs a page path")
         with open(args[i + 1], encoding="utf-8") as fh:
             sys.stdout.write(extract.page_to_markdown(fh.read()))
         return
@@ -2841,7 +2841,7 @@ def main():
         if flag in args:
             i = args.index(flag)
             if i + 1 >= len(args):
-                sys.exit("loupe: %s needs a value" % flag)
+                sys.exit("herald: %s needs a value" % flag)
             value = args[i + 1]
             if flag == "--channel":
                 channel = value
@@ -2856,14 +2856,14 @@ def main():
         notes = src
 
     if channel is not None and (os.path.sep in channel or channel in ("", ".", "..")):
-        sys.exit("loupe: --channel must be a plain name, not a path")
+        sys.exit("herald: --channel must be a plain name, not a path")
 
     if notes is not None:
         try:
             with open(notes, encoding="utf-8") as fh:
                 notes_md = fh.read()
         except OSError as e:
-            sys.exit("loupe: cannot read %s: %s" % (notes, e.strerror or e))
+            sys.exit("herald: cannot read %s: %s" % (notes, e.strerror or e))
         # A section added in the wrong place renders in the wrong place, so
         # say so here rather than on the page. build_notes warns of its own
         # parse problems; this parse stays quiet so they are not said twice.
@@ -2874,7 +2874,7 @@ def main():
                    "so they run in one direction, oldest first, newest last (or newest "
                    "first throughout), then re-render." % (notes, "\n  ".join(problems)))
             if not force:
-                sys.exit("loupe: %s Page not written." % msg)
+                sys.exit("herald: %s Page not written." % msg)
             warn(msg + " Rendered anyway (--force).")
         # One Markdown file is one page, so one tab, unless told otherwise.
         channel = channel or md_channel(notes)
@@ -2883,17 +2883,17 @@ def main():
         try:
             raw = sys.stdin.read() if src == "-" else open(src, encoding="utf-8").read()
         except OSError as e:
-            sys.exit("loupe: cannot read %s: %s" % (src, e.strerror or e))
+            sys.exit("herald: cannot read %s: %s" % (src, e.strerror or e))
 
         try:
             payload = json.loads(raw)
         except json.JSONDecodeError as e:
-            sys.exit("loupe: payload is not valid JSON: %s" % e)
+            sys.exit("herald: payload is not valid JSON: %s" % e)
 
         if isinstance(payload, list):
             payload = {"blocks": payload}
         if not isinstance(payload, dict):
-            sys.exit("loupe: payload must be a JSON object or a list of blocks")
+            sys.exit("herald: payload must be a JSON object or a list of blocks")
         channel = channel or default_channel()
         base = os.getcwd() if src == "-" else os.path.dirname(os.path.abspath(src))
 
@@ -2926,7 +2926,7 @@ def main():
     # Written after the page, so a poller can never see a version the page
     # itself has not been rewritten to yet.
     with open(ver_path, "w", encoding="utf-8") as fh:
-        fh.write("loupeVersion(%s);\n" % json.dumps(version))
+        fh.write("heraldVersion(%s);\n" % json.dumps(version))
     prune()
 
     state = read_state(state_path)
@@ -2936,13 +2936,13 @@ def main():
 
     if not do_open:
         if believed_open:
-            print("loupe: updated in place; the open tab refreshes within ~2s")
+            print("herald: updated in place; the open tab refreshes within ~2s")
         else:
             # Say the flag out loud. A long-running session can be acting on
             # cached instructions that predate --open, and this line is what
             # lets it correct itself instead of reporting a page as shown when
             # nothing was ever displayed.
-            print("loupe: written, not opened. Pass --open when the user asks to see it.")
+            print("herald: written, not opened. Pass --open when the user asks to see it.")
         return
 
     if not force_open:
@@ -2952,14 +2952,14 @@ def main():
         # not record the profile count as debug. Each skip says why on
         # stdout, so a piped command that drops stderr still shows it.
         if believed_open and state.get("profile", "debug") != "debug":
-            print("loupe: tab already open for %s, opened outside the debug browser, not "
+            print("herald: tab already open for %s, opened outside the debug browser, not "
                   "checked. Use --force-open if it was closed." % label)
             return
         targets = debug_targets()
         tab = find_tab(targets, page_path) if targets is not None else None
         if tab is not None:
             activate(tab)
-            print("loupe: tab already open for %s (found in the debug browser on port %s); "
+            print("herald: tab already open for %s (found in the debug browser on port %s); "
                   "brought it forward, it refreshes itself." % (label, DEBUG_PORT))
             if not believed_open:
                 write_state(state_path, {"window_open": True, "version": version,
@@ -2967,18 +2967,18 @@ def main():
                                          "opened": time.strftime("%Y-%m-%d %H:%M:%S")})
             return
         if believed_open and targets is None:
-            print("loupe: tab already open for %s, not checked: cannot reach the debug "
+            print("herald: tab already open for %s, not checked: cannot reach the debug "
                   "browser on port %s; trusting the saved tab state. Use --force-open "
                   "if it was closed." % (label, DEBUG_PORT))
             return
         if believed_open:
-            print("loupe: the tab for %s was closed; reopening" % label)
+            print("herald: the tab for %s was closed; reopening" % label)
 
     opener, profile = open_in_browser(page_path)
     if opener is None:
-        print("loupe: no browser opener found; open the file above manually", file=sys.stderr)
+        print("herald: no browser opener found; open the file above manually", file=sys.stderr)
         return
-    print("loupe: opened in %s" % opener)
+    print("herald: opened in %s" % opener)
     write_state(state_path, {"window_open": True, "version": version, "profile": profile,
                              "opened": time.strftime("%Y-%m-%d %H:%M:%S")})
 

@@ -1,4 +1,4 @@
-"""A small, dependency-free Markdown subset renderer for loupe pages.
+"""A small, dependency-free Markdown subset renderer for herald pages.
 
 Supported: ATX headings, fenced code, unordered/ordered lists (nested),
 GFM pipe tables, blockquotes, horizontal rules, paragraphs, the inline
@@ -52,7 +52,7 @@ _WEB = re.compile(r"^https?:", re.I)
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg")
 VIDEO_EXTS = (".mp4", ".webm", ".mov")
 
-# Where a local image or video goes: loupe.py sets a resolver for each page
+# Where a local image or video goes: herald.py sets a resolver for each page
 # it builds, which copies the file beside the page. It is handed the path as
 # written and returns None for a missing file, {"note": text} for one it will
 # not copy, or {"src", "width", "height"}. Without one, a path is used as is.

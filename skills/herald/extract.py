@@ -1,6 +1,6 @@
-"""Recover notes Markdown from an existing loupe page.
+"""Recover notes Markdown from an existing herald page.
 
-A one-time migration aid for `loupe.py --extract PAGE`: a page rendered from
+A one-time migration aid for `herald.py --extract PAGE`: a page rendered from
 a JSON payload is the only copy of what it says, and a Markdown file is the
 better home for it, since a page rendered from Markdown gets the timeline.
 The output is best effort and meant to be reviewed before it goes into the
@@ -301,9 +301,9 @@ def page_to_markdown(src):
     root = parse(src)
     wrap = root.find(lambda n: n.tag == "div" and "wrap" in n.classes)
     if wrap is None:
-        raise SystemExit('loupe: no <div class="wrap">, so not a loupe page')
+        raise SystemExit('herald: no <div class="wrap">, so not a herald page')
     if wrap.find(lambda n: "note-sec" in n.classes) is not None:
-        raise SystemExit("loupe: this page was rendered from a Markdown file (--from); that "
+        raise SystemExit("herald: this page was rendered from a Markdown file (--from); that "
                          "file is its source, so edit it instead of extracting")
 
     title, preamble, facts, body = "", [], [], []

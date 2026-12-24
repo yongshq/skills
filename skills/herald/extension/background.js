@@ -1,6 +1,6 @@
-// Loupe tab group: loupe.py opens every page as a plain tab with a #loupe
+// Herald tab group: herald.py opens every page as a plain tab with a #herald
 // marker on the URL, and this worker moves each one into the single window
-// that holds the "Loupe Artifacts" group. Chrome and Edge have no command line
+// that holds the "Herald Artifacts" group. Chrome and Edge have no command line
 // flag or DevTools method for tab groups, so an extension is the only place
 // this can happen.
 //
@@ -11,10 +11,10 @@
 
 const RULES = [
   {
-    name: "loupe",
-    marker: "#loupe",
+    name: "herald",
+    marker: "#herald",
     scheme: "file:",
-    title: "Loupe Artifacts",
+    title: "Herald Artifacts",
     color: "blue",
     ownWindow: true, // the first page leaves the user's window for one of its own
   },
@@ -86,7 +86,7 @@ async function place(tabId, url, rule) {
     return;
   }
 
-  // First page for this rule. A loupe page becomes the loupe window: a window
+  // First page for this rule. A herald page becomes the herald window: a window
   // holding only this tab (the browser was not running) is used as it is; otherwise
   // the tab leaves the window the user is working in for a new one of its
   // own. A rule without ownWindow groups the tab where it opened.

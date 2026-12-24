@@ -1,7 +1,7 @@
 // Dry trace of extension/background.js against an in-memory model of Chrome's
-// tabs, windows and tab groups. Run: node skills/loupe/tests/extension_trace.mjs
+// tabs, windows and tab groups. Run: node skills/herald/tests/extension_trace.mjs
 //
-// It simulates what opening `<url>#loupe` does (a new tab in the last focused
+// It simulates what opening `<url>#herald` does (a new tab in the last focused
 // window) and checks the worker's result after each open. It proves the logic,
 // not the browser itself: the real behaviour needs the user's browser.
 
@@ -143,13 +143,13 @@ function load(chrome) {
   return ctx;
 }
 
-const A = "file:///C:/cache/loupe/s-aaaa.html#loupe";
-const B = "file:///C:/cache/loupe/s-bbbb.html#loupe";
+const A = "file:///C:/cache/herald/s-aaaa.html#herald";
+const B = "file:///C:/cache/herald/s-bbbb.html#herald";
 
-function loupeState(env) {
-  const g = [...env.groups.values()].filter((x) => x.title === "Loupe Artifacts");
+function heraldState(env) {
+  const g = [...env.groups.values()].filter((x) => x.title === "Herald Artifacts");
   const members = g.length ? env.tabs.filter((t) => t.groupId === g[0].id) : [];
-  return { groups: g, members, windowsWithLoupe: new Set(members.map((t) => t.windowId)) };
+  return { groups: g, members, windowsWithHerald: new Set(members.map((t) => t.windowId)) };
 }
 
 // Trace 1: Chrome already running with the user's work window.
@@ -160,48 +160,48 @@ function loupeState(env) {
 
   env.user.launch(A);
   await ctx.__drain();
-  let s = loupeState(env);
+  let s = heraldState(env);
   assert.equal(s.groups.length, 1, "open A: one group");
   assert.equal(s.members.length, 1, "open A: A is grouped");
   assert.notEqual(s.groups[0].windowId, work, "open A: left the work window");
   assert.equal(env.tabs.filter((t) => t.windowId === work).length, 1, "open A: work window untouched");
-  const loupeWin = s.groups[0].windowId;
-  console.log("open A    -> window %d, group '%s', tabs %d", loupeWin, s.groups[0].title, s.members.length);
+  const heraldWin = s.groups[0].windowId;
+  console.log("open A    -> window %d, group '%s', tabs %d", heraldWin, s.groups[0].title, s.members.length);
 
   env.user.focus(work); // the user goes back to work before the next page
   env.user.launch(B);
   await ctx.__drain();
-  s = loupeState(env);
+  s = heraldState(env);
   assert.equal(s.groups.length, 1, "open B: still one group");
   assert.equal(s.members.length, 2, "open B: A and B grouped");
-  assert.equal(s.groups[0].windowId, loupeWin, "open B: same loupe window");
-  assert.equal(env.windows.get(loupeWin).focused, true, "open B: loupe window focused");
+  assert.equal(s.groups[0].windowId, heraldWin, "open B: same herald window");
+  assert.equal(env.windows.get(heraldWin).focused, true, "open B: herald window focused");
   console.log("open B    -> window %d, group '%s', tabs %d", s.groups[0].windowId, s.groups[0].title, s.members.length);
 
   env.user.focus(work);
   env.user.launch(A); // --force-open on a page whose tab is still there
   await ctx.__drain();
-  s = loupeState(env);
+  s = heraldState(env);
   assert.equal(s.groups.length, 1, "reopen A: still one group");
   assert.equal(s.members.length, 2, "reopen A: no duplicate tab");
-  assert.equal(s.windowsWithLoupe.size, 1, "reopen A: one window");
+  assert.equal(s.windowsWithHerald.size, 1, "reopen A: one window");
   assert.equal(env.tabs.filter((t) => t.url === A).length, 1, "reopen A: one A tab in the whole browser");
   assert.equal(env.tabs.find((t) => t.url === A).active, true, "reopen A: A is the active tab");
-  assert.equal(env.windows.size, 2, "reopen A: work window plus loupe window only");
+  assert.equal(env.windows.size, 2, "reopen A: work window plus herald window only");
   console.log("reopen A  -> window %d, group '%s', tabs %d, A active", s.groups[0].windowId, s.groups[0].title, s.members.length);
 
-  // The loupe window closed by the user: the next page makes a fresh one.
+  // The herald window closed by the user: the next page makes a fresh one.
   for (const t of [...s.members]) await env.chrome.tabs.remove(t.id);
   env.user.focus(work);
   env.user.launch(B);
   await ctx.__drain();
-  s = loupeState(env);
+  s = heraldState(env);
   assert.equal(s.groups.length, 1, "after close: one new group");
   assert.equal(s.members.length, 1, "after close: B alone");
   assert.notEqual(s.groups[0].windowId, work, "after close: not in the work window");
   console.log("closed, B -> window %d, group '%s', tabs %d", s.groups[0].windowId, s.groups[0].title, s.members.length);
 
-  // Non-loupe file pages are left alone.
+  // Non-herald file pages are left alone.
   env.user.focus(work);
   env.user.launch("file:///C:/Users/me/notes.html");
   await ctx.__drain();
@@ -217,7 +217,7 @@ function loupeState(env) {
   const win = env.user.openWindow(A);
   await Promise.all(env.listeners.startup.map((f) => f()));
   await ctx.__drain();
-  const s = loupeState(env);
+  const s = heraldState(env);
   assert.equal(s.groups.length, 1, "cold start: one group");
   assert.equal(s.groups[0].windowId, win, "cold start: grouped in its own window, no second window");
   assert.equal(env.windows.size, 1, "cold start: one window");
@@ -232,22 +232,22 @@ function loupeState(env) {
   env.user.launch(A);
   env.user.launch(B);
   await ctx.__drain();
-  const s = loupeState(env);
+  const s = heraldState(env);
   assert.equal(s.groups.length, 1, "simultaneous: one group");
   assert.equal(s.members.length, 2, "simultaneous: both grouped");
-  assert.equal(s.windowsWithLoupe.size, 1, "simultaneous: one window");
+  assert.equal(s.windowsWithHerald.size, 1, "simultaneous: one window");
   console.log("A and B together -> one window, one group, tabs %d", s.members.length);
 }
 
-// Trace 4: only file:// pages with the #loupe marker are grouped; another
+// Trace 4: only file:// pages with the #herald marker are grouped; another
 // marker, or the marker on a web page, is left alone.
 {
   const env = fakeChrome();
   const ctx = load(env.chrome);
   env.user.openWindow("https://mail.example/");
   env.user.launch("https://tracker.example/browse/ABC-1#breaches");
-  env.user.launch("https://tracker.example/browse/ABC-2#loupe");
-  env.user.launch("file:///C:/cache/loupe/s-cccc.html#other");
+  env.user.launch("https://tracker.example/browse/ABC-2#herald");
+  env.user.launch("file:///C:/cache/herald/s-cccc.html#other");
   await ctx.__drain();
   assert.equal(env.groups.size, 0, "unmarked or web pages: no group");
   assert.ok(env.tabs.every((t) => t.groupId === -1), "unmarked or web pages: nothing grouped");

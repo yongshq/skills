@@ -1,20 +1,20 @@
-# Loupe: show the work as a page
+# Herald: show the work as a page
 
-A loupe is the magnifier you hold over a proof before approving it. This method
-is that: agent output put in front of the user as one local HTML page in their
-browser, instead of left in terminal scrollback.
+A herald announces news to the court. This method does that for agent work:
+agent output put in front of the user as one local HTML page in their browser,
+instead of left in terminal scrollback.
 
-The page is built from a fixed set of components by `loupe.py`, so every page
+The page is built from a fixed set of components by `herald.py`, so every page
 looks the same. It is a plain file on disk: no server, no network, no CDN.
 Rendering the same source again rewrites the page, and a tab already showing it
 reloads itself within about two seconds. Pages from a Markdown file carry a
 floating **timeline** of their dated sections.
 
-## When to loupe
+## When to herald
 
-Apply this when the user says "loupe it", "loupe this", "put this in loupe",
-"show me", "open that in the browser", or asks to see the plan, status, log or
-a draft as a page.
+Apply this when the user says "herald this", "herald it", "open the herald page
+for this", "show me", "open that in the browser", or asks to see the plan,
+status, log or a draft as a page.
 
 Without being asked, two things earn a page:
 
@@ -31,7 +31,7 @@ screen of prose, stays in the terminal.
 
 ## Never hand-write the page
 
-Do not write, edit or patch loupe HTML, and do not style anything inline. The
+Do not write, edit or patch herald HTML, and do not style anything inline. The
 renderer owns every visual decision. If something looks wrong, change the
 source, not the output; the next render overwrites the page anyway. If a
 component is missing, write it as plain prose and say so.
@@ -47,9 +47,9 @@ component is missing, write it as plain prose and say so.
 ### Which Markdown file
 
 1. If the work already lives in a Markdown file (a plan, a status note, a log,
-   a file the user pointed at), loupe that file.
+   a file the user pointed at), herald that file.
 2. If the user names a file, use it.
-3. Otherwise create one at `~/.loupe/notes/<kebab-topic>.md` and keep using it
+3. Otherwise create one at `~/.herald/notes/<kebab-topic>.md` and keep using it
    for the same topic.
 
 Update the file in place each time. The page is keyed to the file's absolute
@@ -58,13 +58,13 @@ page and a new tab.
 
 ## Run it
 
-The renderer is `loupe.py` in the folder that holds this file (the skill
+The renderer is `herald.py` in the folder that holds this file (the skill
 folder). It needs Python 3.9 or newer and nothing else.
 
 ```
-python3 <skill folder>/loupe.py <file.md>            # render a Markdown file
-python3 <skill folder>/loupe.py <file.md> --open     # and show it
-python3 <skill folder>/loupe.py payload.json --open  # a JSON payload
+python3 <skill folder>/herald.py <file.md>            # render a Markdown file
+python3 <skill folder>/herald.py <file.md> --open     # and show it
+python3 <skill folder>/herald.py payload.json --open  # a JSON payload
 ```
 
 It prints the page's path, then one line saying what happened:
@@ -82,7 +82,7 @@ also paste the content into the terminal: that defeats the point of the page.
 
 The script does not launch a browser unless you pass `--open`.
 
-- **The user asked to see it** in the message you are answering ("loupe it",
+- **The user asked to see it** in the message you are answering ("herald it",
   "show me", "open it in the browser"): pass `--open`.
 - **You decided a page was worth building** on your own: no `--open`. Write it,
   give the path in one line, and let them open it.
@@ -111,7 +111,7 @@ so parallel sessions never overwrite each other. Revise, do not republish: a
 change to an open page is a re-render of the same source, said in one line.
 
 `--out PATH` writes the page there instead and behaves the same way otherwise;
-its version marker, state and assets go in a hidden `.loupe/` folder beside it.
+its version marker, state and assets go in a hidden `.herald/` folder beside it.
 Pass it from the very first render, or the user gets two pages of one thing.
 
 ### Which browser, and the tab check
@@ -120,17 +120,17 @@ On macOS a page opens with `open -a "Microsoft Edge Dev"` when
 `Microsoft Edge Dev.app` is in `/Applications` or `~/Applications`, else
 `Microsoft Edge`, else the system default (`open`). The app is named on every
 open, so the system default browser is never changed. Override it with the
-`LOUPE_BROWSER` environment variable, or `{"browser": "<app>"}` in
-`~/.loupe/config.json` (the variable wins).
+`HERALD_BROWSER` environment variable, or `{"browser": "<app>"}` in
+`~/.herald/config.json` (the variable wins).
 
 On WSL the page opens in Windows Chrome, into the debug profile
-(`LOUPE_PROFILE_DIR`, else `%USERPROFILE%\ChromeDebug`) when the debug Chrome
+(`HERALD_PROFILE_DIR`, else `%USERPROFILE%\ChromeDebug`) when the debug Chrome
 is listening on its port, so agents can see it. On plain Linux, Chrome or
 Chromium, else `xdg-open`.
 
 Before opening, `--open` asks the debug browser for its tabs through its
 DevTools HTTP endpoint, `http://127.0.0.1:<port>/json/list` (port
-`LOUPE_DEBUG_PORT`, default 9222 on macOS, 9223 under WSL). If the page is
+`HERALD_DEBUG_PORT`, default 9222 on macOS, 9223 under WSL). If the page is
 already open there, that tab is brought forward and nothing new opens; if it is
 not, the page opens (and it says the tab was closed when the state file
 thought otherwise). When the port does not answer, the state file is trusted:
@@ -142,13 +142,13 @@ over the state file and use `--force-open`.
 
 Browsers have no command line flag for tab groups; only an extension can make
 one. `extension/` is a small Chromium extension (Edge and Chrome alike) that
-moves every page opened with the `#loupe` marker into one window, in one tab
-group titled "Loupe Artifacts", and closes a duplicate tab of the same page.
+moves every page opened with the `#herald` marker into one window, in one tab
+group titled "Herald Artifacts", and closes a duplicate tab of the same page.
 Without it, pages open as ordinary tabs. Loading it is the user's step; never
 drive their browser.
 
-1. `python3 <skill folder>/loupe.py --install-extension` copies it to
-   `~/.loupe/extension` (on WSL, `%LOCALAPPDATA%\loupe\extension`) and prints
+1. `python3 <skill folder>/herald.py --install-extension` copies it to
+   `~/.herald/extension` (on WSL, `%LOCALAPPDATA%\herald\extension`) and prints
    the folder.
 2. Open `edge://extensions` (`chrome://extensions` in Chrome) and turn on
    **Developer mode**.
@@ -168,11 +168,11 @@ disk, so if you need the final wording, ask the user to paste it back.
 
 ### Where pages live
 
-Everything is under `~/.loupe` (`LOUPE_HOME` moves it): pages in
-`~/.loupe/pages/<channel>.html`, beside a `.ver.js` version marker, a
+Everything is under `~/.herald` (`HERALD_HOME` moves it): pages in
+`~/.herald/pages/<channel>.html`, beside a `.ver.js` version marker, a
 `.state.json` and an `.assets/` folder of copied images and videos. A page not
 rewritten for 14 days is deleted whole, checked on every render.
-`~/.loupe/config.json` holds the browser choice.
+`~/.herald/config.json` holds the browser choice.
 
 ## Writing the Markdown
 
@@ -259,7 +259,7 @@ A `[send]` or `[wait: <who>]` step is left out of the card.
 ### A ticket key in the title
 
 If the title names a ticket key (`# ABC-123 Fix the login`) and
-`LOUPE_TICKET_URL` is set (for example `https://example.atlassian.net/browse/`),
+`HERALD_TICKET_URL` is set (for example `https://example.atlassian.net/browse/`),
 the key links to the ticket, with a copy button. Without it, nothing is linked.
 
 ## The JSON payload
@@ -292,14 +292,14 @@ writes nothing; review the result and merge it by hand.
 ## Do not
 
 - Do not write a new Markdown file per update; update the same one.
-- Do not put secrets or credentials in the source; pages sit under `~/.loupe`.
-- Do not publish the page anywhere. Loupe is local only.
+- Do not put secrets or credentials in the source; pages sit under `~/.herald`.
+- Do not publish the page anywhere. Herald is local only.
 - Do not use em dashes or en dashes in page text if the user's rules forbid
   them in your writing; page text is your writing too.
 
 ## Extending it
 
-Blocks dispatch on `type` through `RENDERERS` in `loupe.py`: write a
+Blocks dispatch on `type` through `RENDERERS` in `herald.py`: write a
 `render_<type>` function, register it, add its CSS, and document it here. A
 heavy component's CSS and JS reach only the pages that use it (`GRAPH_CSS`,
 `MEDIA_CSS`, `TIMELINE_CSS` are the precedents). `markdown.py` is a small,
