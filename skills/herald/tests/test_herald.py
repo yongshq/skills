@@ -24,6 +24,7 @@ import sys
 import struct
 import tempfile
 import threading
+import time
 import unittest
 import unittest.mock
 import urllib.parse
@@ -1359,6 +1360,70 @@ class Booklet(unittest.TestCase):
         self.assertEqual(herald.booklet_entry(self.path("week.md"), "# T\n\n<details>\n"
                                               "<summary>More</summary>\n\nReal text.\n")["summary"],
                          "Real text.")
+        for block in ("<div class=\"x\">", "</div>", "<!-- a note -->", "<p>Para</p>",
+                      "<TABLE>", "</b>"):
+            self.assertEqual(herald.booklet_entry(self.path("week.md"), "# T\n\n%s\n\nReal text.\n"
+                                                  % block)["summary"], "Real text.", block)
+
+    def test_a_prose_line_opening_with_an_inline_tag_is_the_summary(self):
+        def summary(md):
+            return herald.booklet_entry(self.path("week.md"), md)["summary"]
+        self.assertEqual(summary("# Inline\n\n<b>Status:</b> shipped today.\n"),
+                         "Status: shipped today.")
+        self.assertEqual(summary("# T\n\n<span title=\"x\">A</span> and <br/>**b** <!-- c -->d\n"),
+                         "A and b d")
+        # A tag inside `code` is the text itself.
+        self.assertEqual(summary("# T\n\n<i>Use</i> `<b>` for bold.\n"), "Use <b> for bold.")
+        # A line that is only inline tags says nothing: the next one does.
+        self.assertEqual(summary("# T\n\n<br>\n\nReal text.\n"), "Real text.")
+        rows = self.contents_rows(self.read(self.run_herald(
+            self.path("week.md"), self.write_get("inline.md", "# Inline\n\n<b>Status:</b> shipped "
+                                                 "today.\n")).stdout.splitlines()[0]))
+        self.assertEqual(html.unescape({r[1]: r for r in rows}[self.path("inline.md")][5]),
+                         "Status: shipped today.")
+
+    def write_get(self, name, text):
+        self.write(name, text)
+        return self.path(name)
+
+    def age(self, pattern, days):
+        stamp = time.time() - days * 86400
+        for name in glob_pages(self.home, pattern):
+            os.utime(os.path.join(self.home, "pages", name), (stamp, stamp))
+
+    def test_member_pages_live_as_long_as_their_contents_page(self):
+        a, b = self.path("latest.md"), self.path("week.md")
+        contents = self.run_herald(a, b).stdout.splitlines()[0]
+        self.age("book-*", 19)
+        # A lone render of one file refreshes the contents and that one page;
+        # the other page stays while the contents page lists it.
+        res = self.run_herald(a)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertTrue(os.path.isfile(contents))
+        for name in ("latest.md", "week.md"):
+            self.assertTrue(os.path.isfile(self.member(name, contents)), name)
+        pages = os.path.join(self.home, "pages")
+        rows = self.contents_rows(self.read(contents))
+        self.assertEqual(len(rows), 2)
+        for href, *_ in rows:
+            self.assertTrue(os.path.isfile(os.path.join(pages, urllib.parse.unquote(href))), href)
+        self.assertIn('href="%s"' % os.path.basename(self.member("week.md", contents)),
+                      self.read(self.member("latest.md", contents)))
+
+    def test_a_booklet_ages_out_whole(self):
+        a, b = self.path("week.md"), self.path("loose.md")
+        contents = self.run_herald(a, b).stdout.splitlines()[0]
+        kept = self.run_herald(self.path("latest.md"), b).stdout.splitlines()[0]
+        # Its contents page is old but one member page was touched since: all
+        # of it goes, record included, and nothing else does.
+        self.age(os.path.basename(contents)[:-5] + "*", 19)
+        os.utime(self.member("week.md", contents))
+        self.run_herald(self.path("same-day.md"))
+        self.assertFalse([n for n in glob_pages(self.home, "*")
+                          if n.startswith(os.path.basename(contents)[:-5])])
+        self.assertTrue(os.path.isfile(kept))
+        self.assertTrue(os.path.isfile(self.member("loose.md", kept)))
+        self.assertTrue(os.path.isfile(self.lone("same-day.md")))
 
     def test_a_file_that_is_not_utf8(self):
         with open(os.path.join(self.src, "latin.md"), "wb") as fh:
@@ -1767,6 +1832,56 @@ class DebugPortCheck(unittest.TestCase):
         self.server.targets[0]["url"] = herald.file_url(stranger) + "#herald"
         self.assertIn("was closed; reopening", self.open_booklet(self.notes, other))
         self.assertEqual(len(self.opened), 2)
+
+    def test_a_channel_that_only_looks_like_a_member_is_not_the_booklets_tab(self):
+        other = os.path.join(self.dir, "other.md")
+        with open(other, "w", encoding="utf-8") as fh:
+            fh.write("# Other\n")
+        self.open_booklet(self.notes, other, "--channel", "notes")
+        # A lone page the user named notes--draft: not one of the booklet's.
+        draft = os.path.join(herald.CACHE_DIR, "notes--draft.html")
+        self.server.targets[0]["url"] = herald.file_url(draft) + "#herald"
+        second = self.open_booklet(self.notes, other, "--channel", "notes")
+        self.assertIn("was closed; reopening", second)
+        self.assertNotIn("on one of its pages", second)
+        self.assertEqual((len(self.opened), self.server.activated), (2, []))
+        # The booklet's real page of a file it holds is still its tab.
+        member = os.path.join(herald.CACHE_DIR, herald.member_channel("notes", other) + ".html")
+        self.server.targets[1]["url"] = herald.file_url(member) + "#herald"
+        self.assertIn("on one of its pages", self.open_booklet(self.notes, other, "--channel", "notes"))
+        self.assertEqual((len(self.opened), self.server.activated), (2, ["T2"]))
+
+    def test_a_lone_open_takes_a_booklet_tab_on_that_files_page(self):
+        other = os.path.join(self.dir, "other.md")
+        with open(other, "w", encoding="utf-8") as fh:
+            fh.write("# Other\n")
+        contents = self.open_booklet(self.notes, other).splitlines()[0]
+        book = os.path.basename(contents)[:-len(".html")]
+        member = os.path.join(herald.CACHE_DIR, herald.member_channel(book, self.notes) + ".html")
+        self.server.targets[0]["url"] = herald.file_url(member) + "#herald"
+        out = self.open_page()
+        self.assertEqual((len(self.opened), self.server.activated), (1, ["T1"]))
+        self.assertIn("tab already open for channel '%s' as its page in booklet '%s'"
+                      % (herald.md_channel(self.notes), book), out)
+        self.assertIn("No second tab opened.", out)
+        self.assertNotIn("opened in", out)
+        # No tab shows the lone page, so its state does not say one does.
+        state = herald.channel_paths(herald.md_channel(self.notes))[2]
+        self.assertFalse(herald.read_state(state).get("window_open"))
+
+    def test_a_lone_open_does_not_take_a_booklet_tab_on_another_file(self):
+        other = os.path.join(self.dir, "other.md")
+        with open(other, "w", encoding="utf-8") as fh:
+            fh.write("# Other\n")
+        contents = self.open_booklet(self.notes, other).splitlines()[0]
+        book = os.path.basename(contents)[:-len(".html")]
+        member = os.path.join(herald.CACHE_DIR, herald.member_channel(book, other) + ".html")
+        self.server.targets[0]["url"] = herald.file_url(member) + "#herald"
+        self.assertIn("opened in", self.open_page())
+        self.assertEqual((len(self.opened), self.server.activated), (2, []))
+        # Its own tab, once open, is the one it takes.
+        self.assertIn("found in the debug browser", self.open_page())
+        self.assertEqual((len(self.opened), self.server.activated), (2, ["T2"]))
 
     def test_the_page_open_before_any_state_is_still_found(self):
         page = os.path.join(herald.CACHE_DIR, herald.md_channel(self.notes) + ".html")

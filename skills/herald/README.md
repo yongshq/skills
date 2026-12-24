@@ -72,7 +72,8 @@ whether the debug port answers.
   set of absolute paths. One row per file, newest first: date (a date in the
   `# ` heading, else the newest dated section, else frontmatter `date:`, else
   mtime), title (`# ` heading, else frontmatter `title:`, else file name),
-  first line of prose (raw HTML lines skipped). Each file renders to a page of
+  first line of prose (block-level HTML lines skipped; inline tags on a prose
+  line dropped, their text kept). Each file renders to a page of
   its own in this booklet, `book-<name>-<hash>--<file>-<hash>.html`: its lone
   page plus a "Back to contents" link, with links between files in the set
   pointing at this booklet's pages. A file in two booklets has a page in each.
@@ -80,7 +81,9 @@ whether the debug port answers.
   unchanged, and also refreshes its page and contents row in every booklet
   that holds it (recorded in `book-<name>-<hash>.book.json` under
   `~/.herald/pages`, never beside the sources). `--open` counts a tab on any of
-  the booklet's pages as its tab. A folder's non-UTF-8 file is skipped with a
+  the booklet's pages (matched by the files it records) as its tab, and a lone
+  `--open` of a file counts a booklet tab on that file's page as its tab. A
+  booklet's pages are pruned with its contents page, never before it. A folder's non-UTF-8 file is skipped with a
   note. One file is never a booklet.
 - **Hot reload.** Each render writes a `<page>.ver.js` marker after the page;
   an open tab loads it as a script every 1.5 s and reloads on a new version,

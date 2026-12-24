@@ -2416,8 +2416,18 @@ BOOK_CSS = """
 """
 
 MD_EXTS = (".md", ".markdown")
-# A line that opens with an HTML tag, "<details>" or "</div>": markup, not prose.
-HTML_LINE = re.compile(r"</?[A-Za-z][A-Za-z0-9-]*(?:\s|/?>|$)")
+# A line that opens with a block-level HTML tag ("<details>", "<div>"), any
+# closing tag ("</div>") or a comment: markup, not prose. A prose line that
+# opens with an inline tag ("<b>Status:</b> shipped") is prose: its tags go,
+# its words stay.
+BLOCK_TAGS = (
+    "address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|"
+    "details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|"
+    "h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|"
+    "optgroup|option|p|param|pre|script|search|section|style|summary|table|tbody|td|"
+    "textarea|tfoot|th|thead|title|tr|track|ul")
+HTML_LINE = re.compile(r"<!--|</[A-Za-z]|<(?:%s)(?:\s|/?>|$)" % BLOCK_TAGS, re.IGNORECASE)
+INLINE_TAG = re.compile(r"<!--.*?-->|</?[A-Za-z][A-Za-z0-9-]*(?:\s[^<>]*)?/?>")
 # A member page's channel is its booklet's, this, then the file's own name and
 # hash: each booklet has its own copy of each file's page.
 MEMBER_SEP = "--"
@@ -2445,11 +2455,23 @@ def summary_line(sections):
                         or markdown._LI.match(line) or markdown._HR.match(line)
                         or markdown._IMAGE.fullmatch(text) or HTML_LINE.match(text)):
                     continue
+                text = strip_tags(text).strip()
+                if not text:
+                    continue
                 # Every link reads as its words here, whatever its target.
                 text = markdown._IMAGE.sub(lambda m: m.group(1), text)
                 return markdown.plain(markdown._LINK.sub(
                     lambda m: m.group(1) or m.group(2), text)).strip()
     return ""
+
+
+def strip_tags(text):
+    """A line without its inline HTML tags and comments, outside `code`."""
+    out, last = [], 0
+    for m in markdown._CODE_SPAN.finditer(text):
+        out += [INLINE_TAG.sub("", text[last:m.start()]), m.group(0)]
+        last = m.end()
+    return "".join(out) + INLINE_TAG.sub("", text[last:])
 
 
 def booklet_entry(path, md):
@@ -2640,18 +2662,34 @@ def prune():
     except OSError:
         return
 
+    def old(name):
+        try:
+            return os.path.getmtime(os.path.join(CACHE_DIR, name)) < cutoff
+        except OSError:
+            return False
+
+    # A booklet's member pages live and age out with its contents page: a
+    # lone render refreshes only one of them, and the contents page must
+    # never list, nor its pages link to, a page already gone.
+    keep, drop = set(), set()
+    for name in names:
+        if not name.endswith(".book.json"):
+            continue
+        channel = name[:-len(".book.json")]
+        members = {member_channel(channel, p) for p in book_paths(os.path.join(CACHE_DIR, name))}
+        if channel + ".html" in names and not old(channel + ".html"):
+            keep |= members
+        else:
+            drop |= members | {channel}
+
     # Channels: drop the whole set (page, marker, state, assets) once
     # untouched for a fortnight. A live window polls its own marker, so
     # anything this old has no reader left.
-    for name in names:
-        if not name.endswith(".html"):
+    channels = {name[:-len(".html")] for name in names if name.endswith(".html")} | drop
+    for channel in sorted(channels):
+        if channel in keep or not (channel in drop or old(channel + ".html")):
             continue
-        page = os.path.join(CACHE_DIR, name)
-        try:
-            if os.path.getmtime(page) >= cutoff:
-                continue
-        except OSError:
-            continue
+        page = os.path.join(CACHE_DIR, channel + ".html")
         for path in (page, page[:-5] + ".ver.js", page[:-5] + ".state.json",
                      page[:-5] + ".book.json"):
             try:
@@ -2892,16 +2930,14 @@ def find_book_tab(targets, page_path):
     tab = find_tab(targets, page_path)
     if tab is not None:
         return tab
-    scheme, host, path = url_key(file_url(page_path))
-    folder, _, name = path.rpartition("/")
-    prefix = folder + "/" + name[:-len(".html")] + MEMBER_SEP
-    for t in targets:
-        if not (isinstance(t, dict) and t.get("type") == "page"):
-            continue
-        key = url_key(t.get("url", ""))
-        if (key[:2] == (scheme, host) and key[2].startswith(prefix)
-                and key[2].endswith(".html") and "/" not in key[2][len(prefix):]):
-            return t
+    # Its member pages by the files it records, not by name: a page whose
+    # channel merely starts with this booklet's is not one of them.
+    folder, name = os.path.split(page_path)
+    channel = name[:-len(".html")]
+    for path in book_paths(page_path[:-len(".html")] + ".book.json"):
+        tab = find_tab(targets, os.path.join(folder, member_channel(channel, path) + ".html"))
+        if tab is not None:
+            return tab
     return None
 
 
@@ -3158,7 +3194,8 @@ def main():
     # on the contents page follow, so a booklet tab never goes stale.
     books = refresh_booklets(notes, notes_md) if notes is not None else []
     prune()
-    show(page_path, state_path, version, existed, label, do_open, force_open)
+    show(page_path, state_path, version, existed, label, do_open, force_open,
+         elsewhere=[(channel_paths(member_channel(book, notes))[0], book) for book in books])
     for book in books:
         print("herald: also refreshed its page in booklet '%s'" % book)
 
@@ -3213,6 +3250,14 @@ def book_record_path(channel):
     """Where a booklet's membership is kept: beside its contents page, under
     HERALD_HOME, never beside the sources."""
     return os.path.join(CACHE_DIR, channel + ".book.json")
+
+
+def book_paths(record_path):
+    """The files a booklet's record says it holds, or [] when unreadable."""
+    paths = read_state(record_path).get("paths")
+    if not isinstance(paths, list):
+        return []
+    return [p for p in paths if isinstance(p, str)]
 
 
 def write_member(channel, path, notes_md, paths):
@@ -3312,10 +3357,12 @@ def refresh_booklets(path, notes_md):
 
 
 def show(page_path, state_path, version, existed, label, do_open, force_open, members=(),
-         booklet=False):
+         booklet=False, elsewhere=()):
     """Say where the page is, and open it when asked, unless a tab already
     shows it. `members` are a booklet's lines for its member pages; for a
-    `booklet`, a tab showing any of them is its tab too."""
+    `booklet`, a tab showing any of them is its tab too. `elsewhere` are
+    (page, booklet) pairs, the same file's page in each booklet holding it:
+    when no tab shows this page, a tab showing one of those is its tab."""
     state = read_state(state_path)
     believed_open = bool(state.get("window_open")) and existed
 
@@ -3366,6 +3413,17 @@ def show(page_path, state_path, version, existed, label, do_open, force_open, me
                                          "profile": "debug",
                                          "opened": time.strftime("%Y-%m-%d %H:%M:%S")})
             return
+        for page, book in (elsewhere if targets is not None else ()):
+            tab = find_tab(targets, page)
+            if tab is not None:
+                # The reader has this file open in a booklet: that tab shows
+                # the same file, just refreshed, so no second tab. This page's
+                # own state is left alone: no tab shows it.
+                activate(tab)
+                print("herald: tab already open for %s as its page in booklet '%s' (found in "
+                      "the debug browser on port %s); brought it forward, it refreshes itself. "
+                      "No second tab opened." % (label, book, DEBUG_PORT))
+                return
         if believed_open and targets is None:
             print("herald: tab already open for %s, not checked: cannot reach the debug "
                   "browser on port %s; trusting the saved tab state. Use --force-open "

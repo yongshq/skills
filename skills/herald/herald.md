@@ -72,7 +72,9 @@ is a **booklet**, one tab on a contents page:
 - the title is its `# ` heading, else a `title:` in its frontmatter, else its
   file name;
 - the summary is its first line of prose: not a heading, list, table, quote,
-  picture, code or raw HTML line;
+  picture, code or block-level HTML line (`<details>`, `<div>`, a closing tag,
+  a comment); a prose line that opens with an inline tag (`<b>Status:</b>
+  shipped`) is prose, its tags dropped;
 - each row opens that file's page in this booklet, which carries a **Back to
   contents** link, and a link from one file to another in the booklet
   (`./x.md`, `../y/report.md`, an absolute path) goes to that file's page in
@@ -93,6 +95,8 @@ own booklet. A lone render of the file (`herald.py x.md`) still writes its own
 page, exactly as ever, and also refreshes that file's page in every booklet
 that holds it, and its row on each contents page, so an open booklet tab stays
 current and keeps its way back; it never adds a file to a booklet or drops one.
+When no tab shows the lone page but a booklet tab shows that file's page,
+`--open` brings that tab forward instead of opening a second one.
 Herald keeps which files each booklet holds under `~/.herald`, never beside the
 files. A folder's file that is not UTF-8 is skipped with a note; a file named
 outright that is not UTF-8 is refused. One file on its own is never a booklet.
@@ -224,7 +228,9 @@ contents page is `~/.herald/pages/book-<name>-<hash>.html`, its pages of each
 file `book-<name>-<hash>--<file>-<hash>.html`, and which files it holds
 `book-<name>-<hash>.book.json`. Nothing is written
 beside the source files. A page not
-rewritten for 14 days is deleted whole, checked on every render.
+rewritten for 14 days is deleted whole, checked on every render; a booklet's
+pages of each file live and go with its contents page, so its rows never
+point at a page already gone.
 `~/.herald/config.json` holds the browser choice.
 
 ## Writing the Markdown
