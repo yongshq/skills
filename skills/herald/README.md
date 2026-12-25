@@ -55,7 +55,8 @@ Browser choice on macOS, first match wins:
 The app is named on every open, so the system default browser is never
 changed. The URL goes to the app by AppleScript (`osascript`, `tell application
 "<app>"` to `open location "<url>"` and then `activate`), which launches the
-app when it is not running and brings it to the front. Not `open -a`: it hands a file URL over as a plain file and drops its
+app when it is not running and brings it to the front. Not `open -a`: it
+hands a file URL over as a plain file and drops its
 `#herald`, so the extension never groups the tab. If opening in the chosen
 app fails (or none is installed), the page opens in the system default, told
 by bundle id the same way (`tell application id "<id>" to open location`,

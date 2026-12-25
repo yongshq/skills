@@ -67,8 +67,8 @@ python3 <skill folder>/herald.py --open-url http://localhost:5173/#/ledger --gro
   Pass that on; installing and reloading it are the user's steps.
 
 It prints the URL it opened, then, when the installed extension is current,
-one line: `opened in <browser>, tab group '<name>' requested (extension
-<version> installed, loaded copy unconfirmed: if not reloaded since
+one line: `opened in <browser>, tab group '<name>' requested (a current copy
+of the extension installed, loaded copy unconfirmed: if not reloaded since
 installing, press its reload icon on <extensions page>)`. Nothing herald can
 read says which version the browser has loaded, so relay it as requested,
 never as done. With no current copy it prints `opened in <browser>; grouping
@@ -238,9 +238,11 @@ open, so the system default browser is never changed. The URL goes to the app
 by AppleScript `open location`, through `osascript`, never `open -a`: that
 drops the `#herald` of a file URL, and the extension then leaves the tab
 ungrouped. The same script then `activate`s the app, so the browser comes to
-the front with or without the extension. The system default (only when the chosen app fails or none is
-installed) gets the same `open location`, told by the bundle id LaunchServices
-records for https; plain `open` is the last resort, and it loses the marker. Override the app with the `HERALD_BROWSER` environment variable, or `{"browser": "<app>"}` in
+the front with or without the extension. The system default (only when the
+chosen app fails or none is installed) gets the same `open location`, told by
+the bundle id LaunchServices records for https; plain `open` is the last
+resort, and it loses the marker. Override the app with the `HERALD_BROWSER`
+environment variable, or `{"browser": "<app>"}` in
 `~/.herald/config.json` (the variable wins).
 
 On WSL the page opens in Windows Chrome, into the debug profile

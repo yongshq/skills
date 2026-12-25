@@ -2638,12 +2638,37 @@ class DevServerOpen(unittest.TestCase):
         self.apps = {"/Applications/Microsoft Edge Dev.app", "/Applications/Microsoft Edge.app"}
         out, _ = self.open()
         self.assertEqual(self.calls, [herald.mac_open_command("Microsoft Edge Dev", self.MARKED)])
-        ours = "%d.%d.%d" % herald.extension_version(herald.EXTENSION_DIR)[:3]
         self.assertEqual(out.splitlines(), [
             self.MARKED,
-            "herald: opened in Microsoft Edge Dev, tab group 'Chamberlain' requested (extension %s "
-            "installed, loaded copy unconfirmed: if not reloaded since installing, press its "
-            "reload icon on edge://extensions)" % ours])
+            "herald: opened in Microsoft Edge Dev, tab group 'Chamberlain' requested (a current "
+            "copy of the extension installed, loaded copy unconfirmed: if not reloaded since "
+            "installing, press its reload icon on edge://extensions)"])
+
+    def test_a_newer_installed_copy_is_not_named_as_this_version(self):
+        # Another checkout installed 1.10.0; this one's source is older. The
+        # line says a current copy is installed, never this source's number.
+        herald.extension_current = self.saved[6]
+        saved = herald.WSL, herald.HERALD_HOME
+        herald.WSL, herald.HERALD_HOME = False, self.dir
+        try:
+            quiet(herald.install_extension)
+            path = os.path.join(self.dir, "extension", "manifest.json")
+            with open(path, encoding="utf-8") as fh:
+                manifest = json.load(fh)
+            manifest["version"] = "1.10.0"
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(manifest, fh)
+            self.apps = {"/Applications/Microsoft Edge Dev.app"}
+            out, _ = self.open()
+            ours = "%d.%d.%d" % herald.extension_version(herald.EXTENSION_DIR)[:3]
+            self.assertNotEqual(ours, "1.10.0")
+            lines = out.splitlines()
+            self.assertEqual(len(lines), 2, out)
+            self.assertIn("requested (a current copy of the extension installed, ", lines[1])
+            self.assertNotIn(ours, lines[1])
+            self.assertNotIn("not confirmed", out)
+        finally:
+            herald.WSL, herald.HERALD_HOME = saved
 
     def test_a_current_copy_is_never_claimed_as_the_loaded_one(self):
         # --install-extension put this version on disk, but nothing here can

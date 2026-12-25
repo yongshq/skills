@@ -3387,10 +3387,12 @@ def open_url(url, group=None):
         # here can read the version the browser has loaded (the debug port
         # lists the extension's worker, not its version), and a copy installed
         # but not yet reloaded looks the same. So the group is requested, never
-        # claimed, and the reload step rides along on the same line.
-        print("herald: opened in %s, tab group '%s' requested (extension %d.%d.%d installed, "
-              "loaded copy unconfirmed: if not reloaded since installing, press its reload "
-              "icon on %s)" % ((opener, group) + ours[:3] + (page,)))
+        # claimed, and the reload step rides along on the same line. No
+        # version number either: ours is this checkout's source, and the copy
+        # installed can be a newer one another checkout put there.
+        print("herald: opened in %s, tab group '%s' requested (a current copy of the extension "
+              "installed, loaded copy unconfirmed: if not reloaded since installing, press its "
+              "reload icon on %s)" % (opener, group, page))
         return
     # The installed copy is missing or older: the tab is there, ungrouped,
     # and one line says both ways to get the rule: install it, or reload a
