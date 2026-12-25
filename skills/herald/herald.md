@@ -50,7 +50,9 @@ python3 <skill folder>/herald.py --open-url http://localhost:5173/#/ledger --gro
   instead of opened twice. A group with that name that already exists is always
   used, in whatever window it is, and that window comes to the front. A new
   group is made in the user's most recently focused normal window, never the
-  herald pages window, or in a new window when there is no other.
+  herald pages window, or in a new window when there is no other. Right after
+  the extension is reloaded it has no focus order yet, and then picks the
+  window whose tabs were used last.
 - The name rides on the URL as a `herald-group=NAME` query parameter, placed
   before the hash, so a hash route like `#/ledger` keeps working. It stays in
   the address bar; the app and its dev server ignore it.
@@ -60,12 +62,17 @@ python3 <skill folder>/herald.py --open-url http://localhost:5173/#/ledger --gro
 - Without the extension, or with an installed copy older than this one
   (versions compare as numbers), the tab still opens, ungrouped, and herald
   prints one line saying how to install it or, if it is loaded already, to
-  press its reload icon on `edge://extensions`. Pass that on; installing and
-  reloading it are the user's steps.
+  press its reload icon on the browser's extensions page (`edge://extensions`
+  for Edge, `brave://extensions` for Brave, `chrome://extensions` otherwise).
+  Pass that on; installing and reloading it are the user's steps.
 
-It prints the URL it opened, then `opened in <browser>, tab group '<name>'`
-when the installed extension is current, else `opened in <browser>; grouping
-into '<name>' not confirmed` and that one line.
+It prints the URL it opened, then, when the installed extension is current,
+one line: `opened in <browser>, tab group '<name>' requested (extension
+<version> installed, loaded copy unconfirmed: if not reloaded since
+installing, press its reload icon on <extensions page>)`. Nothing herald can
+read says which version the browser has loaded, so relay it as requested,
+never as done. With no current copy it prints `opened in <browser>; grouping
+into '<name>' not confirmed` and the install line.
 
 ## Never hand-write the page
 
@@ -230,7 +237,8 @@ On macOS a page opens in `Microsoft Edge Dev` when
 open, so the system default browser is never changed. The URL goes to the app
 by AppleScript `open location`, through `osascript`, never `open -a`: that
 drops the `#herald` of a file URL, and the extension then leaves the tab
-ungrouped. The system default (only when the chosen app fails or none is
+ungrouped. The same script then `activate`s the app, so the browser comes to
+the front with or without the extension. The system default (only when the chosen app fails or none is
 installed) gets the same `open location`, told by the bundle id LaunchServices
 records for https; plain `open` is the last resort, and it loses the marker. Override the app with the `HERALD_BROWSER` environment variable, or `{"browser": "<app>"}` in
 `~/.herald/config.json` (the variable wins).
@@ -264,15 +272,16 @@ drive their browser.
 1. `python3 <skill folder>/herald.py --install-extension` copies it to
    `~/.herald/extension` (on WSL, `%LOCALAPPDATA%\herald\extension`) and prints
    the folder.
-2. Open `edge://extensions` (`chrome://extensions` in Chrome) and turn on
-   **Developer mode**.
+2. Open `edge://extensions` (`chrome://extensions` in Chrome,
+   `brave://extensions` in Brave) and turn on **Developer mode**.
 3. **Load unpacked**, and pick the folder from step 1.
 4. In the extension's **Details**, turn on **Allow access to file URLs**.
 
 After a change to `extension/`, rerun step 1 and press the extension's reload
-icon. Dev server groups need version 1.4.0 or later (1.4.0 adds the window
-choice and the `storage` permission for it); `--open-url --group` says so
-when the installed copy is older, comparing versions as numbers.
+icon. Dev server groups need version 1.4.1 or later (1.4.0 adds the window
+choice and the `storage` permission for it, 1.4.1 the choice right after a
+reload); `--open-url --group` says so when the installed copy is older,
+comparing versions as numbers.
 
 ### What a reload does to the user's edits
 

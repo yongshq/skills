@@ -3172,14 +3172,15 @@ def open_in_browser(path):
 # when it is not running. The app name and the URL go in as arguments, never
 # spliced into the script, so no quote or backslash in either needs escaping,
 # and a name the system does not know is a runtime error rather than a
-# "Where is ...?" dialog at compile time.
-OPEN_LOCATION = ("on run argv", "tell application (item 1 of argv) to open location (item 2 of argv)",
-                 "end run")
+# "Where is ...?" dialog at compile time. `activate` then brings the browser to
+# the front, as `open -a` did: `open location` alone can leave it behind the
+# terminal when no extension focuses the tab's window.
+OPEN_LOCATION = ("on run argv", "tell application (item 1 of argv)",
+                 "open location (item 2 of argv)", "activate", "end tell", "end run")
 # The same, to an app named by its bundle id: how the system default browser
 # is reached, since LaunchServices records it by id, not by name.
-OPEN_LOCATION_BY_ID = ("on run argv",
-                       "tell application id (item 1 of argv) to open location (item 2 of argv)",
-                       "end run")
+OPEN_LOCATION_BY_ID = ("on run argv", "tell application id (item 1 of argv)",
+                       "open location (item 2 of argv)", "activate", "end tell", "end run")
 # Where macOS records the default handler for each URL scheme.
 LAUNCH_SERVICES = os.path.expanduser("~/Library/Preferences/com.apple.LaunchServices/"
                                      "com.apple.launchservices.secure.plist")
@@ -3337,9 +3338,18 @@ def extension_current():
     return installed is not None and ours is not None and installed >= ours
 
 
-def extensions_page():
-    """The browser page where an unpacked extension is loaded and reloaded."""
-    return "edge://extensions" if MAC else "chrome://extensions"
+def extensions_page(browser=None):
+    """The page where an unpacked extension is loaded and reloaded, in the
+    given browser (an app name or a command), else the one resolve_browser
+    picks: edge:// for Edge, brave:// for Brave, chrome:// otherwise, which
+    Chrome and Chromium open."""
+    if browser is None:
+        browser = resolve_browser()[0] or ("" if MAC else find_chrome()) or ""
+    name = os.path.basename(browser).lower()
+    for word, page in (("edge", "edge://extensions"), ("brave", "brave://extensions")):
+        if word in name:
+            return page
+    return "chrome://extensions"
 
 
 def open_url(url, group=None):
@@ -3369,18 +3379,27 @@ def open_url(url, group=None):
     print(url)
     if not group:
         print("herald: opened in %s" % opener)
-    elif extension_current():
-        print("herald: opened in %s, tab group '%s'" % (opener, group))
-    else:
-        # The group is only claimed when the installed extension is known to
-        # handle it; otherwise the tab is there, ungrouped, and one line says
-        # both ways to get the rule: install it, or reload a stale copy.
-        ours = extension_version(EXTENSION_DIR) or (0, 0, 0)
-        print("herald: opened in %s; grouping into '%s' not confirmed" % (opener, group))
-        print("herald: grouping needs the tab group extension %d.%d.%d or newer: run `python3 %s "
-              "--install-extension`, then in %s Load unpacked the folder it prints (first "
-              "time), or press the extension's reload icon there (already loaded)."
-              % (ours[:3] + (os.path.abspath(__file__), extensions_page())))
+        return
+    ours = extension_version(EXTENSION_DIR) or (0, 0, 0)
+    page = extensions_page(opener)
+    if extension_current():
+        # A current copy on disk is not proof the browser runs it: nothing
+        # here can read the version the browser has loaded (the debug port
+        # lists the extension's worker, not its version), and a copy installed
+        # but not yet reloaded looks the same. So the group is requested, never
+        # claimed, and the reload step rides along on the same line.
+        print("herald: opened in %s, tab group '%s' requested (extension %d.%d.%d installed, "
+              "loaded copy unconfirmed: if not reloaded since installing, press its reload "
+              "icon on %s)" % ((opener, group) + ours[:3] + (page,)))
+        return
+    # The installed copy is missing or older: the tab is there, ungrouped,
+    # and one line says both ways to get the rule: install it, or reload a
+    # stale copy.
+    print("herald: opened in %s; grouping into '%s' not confirmed" % (opener, group))
+    print("herald: grouping needs the tab group extension %d.%d.%d or newer: run `python3 %s "
+          "--install-extension`, then in %s Load unpacked the folder it prints (first "
+          "time), or press the extension's reload icon there (already loaded)."
+          % (ours[:3] + (os.path.abspath(__file__), page)))
 
 
 def default_extension_home():

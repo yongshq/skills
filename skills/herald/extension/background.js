@@ -24,7 +24,8 @@
 // thing kept beside it is the order the user last focused their normal
 // windows in, for where a new dev group is born (see workWindow); it lives in
 // chrome.storage.session, so it outlives the worker going idle but not the
-// browser.
+// browser, nor the extension being reloaded or updated. Windows the order has
+// not seen are ranked by their tabs' lastAccessed, which needs no permission.
 
 const HERALD_TITLE = "Herald Artifacts";
 const DEV_PARAM = "herald-group";
@@ -147,12 +148,24 @@ async function noteFocus(windowId) {
   await chrome.storage.session.set({ [FOCUS_KEY]: focusOrder });
 }
 
-// Where a new dev group is born: the most recently focused normal window that
-// is not the one holding the herald pages, or null for a new window when there
-// is no other. The tab's own window comes first, since the browser opened it
-// in the last focused normal window; when that is the herald window (an agent
-// just showed a page there), the next one back in the focus order; with no
-// order recorded yet, any other normal window.
+// The time a window was last in use, as far as its tabs tell: the highest
+// lastAccessed among them (the last time one became active in it). The
+// session's storage is cleared when the extension is reloaded or updated, and
+// lastAccessed is not, so this is what ranks windows the focus order has not
+// seen. It cannot replace the order: a click into another window that changes
+// no tab moves no lastAccessed. 0 when the browser does not report it.
+async function lastUsed(windowId) {
+  const tabs = await chrome.tabs.query({ windowId });
+  return Math.max(0, ...tabs.map((t) => t.lastAccessed || 0));
+}
+
+// Where a new dev group is born: the most recently used normal window that is
+// not the one holding the herald pages, or null for a new window when there is
+// no other. The tab's own window comes first, since the browser opened it in
+// the last focused normal window; when that is the herald window (an agent
+// just showed a page there), the next one back in the focus order; when the
+// order holds none (the extension was just reloaded), the other normal window
+// whose tabs were used last.
 async function workWindow(tab) {
   const herald = await findGroup(HERALD_TITLE);
   const avoid = herald ? herald.windowId : null;
@@ -165,8 +178,16 @@ async function workWindow(tab) {
   if (recent !== undefined) {
     return recent;
   }
-  const other = normal.filter(usable);
-  return other.length ? other[other.length - 1] : null;
+  let best = null;
+  let bestTime = -1;
+  for (const id of normal.filter(usable)) {
+    const time = await lastUsed(id);
+    if (time > bestTime) {
+      best = id;
+      bestTime = time;
+    }
+  }
+  return best;
 }
 
 async function focus(tabId, windowId) {

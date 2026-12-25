@@ -16,11 +16,13 @@ const SRC = fileURLToPath(new URL("../extension/background.js", import.meta.url)
 function fakeChrome() {
   let nextId = 1;
   const windows = new Map(); // id -> {id, focused, type}
-  const tabs = []; // ordered: {id, windowId, url, groupId, active}
+  const tabs = []; // ordered: {id, windowId, url, groupId, active, lastAccessed}
   const groups = new Map(); // id -> {id, windowId, title, color, collapsed}
   const listeners = { created: [], updated: [], startup: [], installed: [], focus: [] };
   const session = new Map(); // chrome.storage.session: outlives the worker, not the browser
   let lastFocused = null;
+  let clock = 1000; // for tab.lastAccessed: set when a tab becomes active in its window
+  const touch = (t) => { t.lastAccessed = clock++; };
 
   const tabGet = (id) => {
     const t = tabs.find((x) => x.id === id);
@@ -61,7 +63,10 @@ function fakeChrome() {
       },
       async update(id, props) {
         const t = tabGet(id);
-        if (props.active) for (const o of tabs) if (o.windowId === t.windowId) o.active = o.id === id;
+        if (props.active) {
+          for (const o of tabs) if (o.windowId === t.windowId) o.active = o.id === id;
+          touch(t);
+        }
         return snapshot(t);
       },
       async move(id, { windowId }) {
@@ -97,6 +102,8 @@ function fakeChrome() {
         const t = tabGet(tabId);
         t.windowId = w.id;
         t.groupId = -1;
+        t.active = true;
+        touch(t);
         dropEmptyGroups();
         dropEmptyWindows();
         setFocused(w.id);
@@ -133,7 +140,9 @@ function fakeChrome() {
       const w = { id: nextId++, focused: false, type: "normal" };
       windows.set(w.id, w);
       setFocused(w.id);
-      tabs.push({ id: nextId++, windowId: w.id, url, groupId: -1, active: true });
+      const t = { id: nextId++, windowId: w.id, url, groupId: -1, active: true };
+      touch(t);
+      tabs.push(t);
       return w.id;
     },
     focus(id) { setFocused(id); },
@@ -142,6 +151,8 @@ function fakeChrome() {
     launch(url) {
       if (lastFocused === null) return user.openWindow(url);
       const tab = { id: nextId++, windowId: lastFocused, url: "", groupId: -1, active: true };
+      for (const o of tabs) if (o.windowId === tab.windowId) o.active = false;
+      touch(tab);
       tabs.push(tab);
       listeners.created.forEach((f) => f({ ...tab, pendingUrl: url }));
       tab.url = url;
@@ -161,7 +172,7 @@ function fakeChrome() {
       dropEmptyGroups();
     },
   };
-  return { chrome, user, windows, tabs, groups, listeners };
+  return { chrome, user, windows, tabs, groups, listeners, session };
 }
 
 function load(chrome) {
@@ -170,12 +181,20 @@ function load(chrome) {
   return ctx;
 }
 
-// The worker stopped and started again (idle, or the extension reloaded): a
-// fresh copy of the script, nothing in memory, chrome.storage.session kept.
-async function restart(env, ctx) {
+// The worker went idle and started again: a fresh copy of the script, nothing
+// in memory, chrome.storage.session kept.
+async function idle(env, ctx) {
   await ctx.__drain();
   for (const list of Object.values(env.listeners)) list.length = 0;
   return load(env.chrome);
+}
+
+// The extension reloaded or updated, or the browser restarted: the same, and
+// chrome.storage.session cleared too.
+async function reload(env, ctx) {
+  const fresh = await idle(env, ctx);
+  env.session.clear();
+  return fresh;
 }
 
 const A = "file:///C:/cache/herald/s-aaaa.html#herald";
@@ -462,7 +481,7 @@ for (const event of ["startup", "installed"]) {
   assert.equal(env.tabs.find((t) => t.id === theirs).groupId, -1, "sweep " + event + ": set up, dragged out");
   assert.equal(groupNamed(env, "Chamberlain").members.length, 1, "sweep " + event + ": set up, one tab grouped");
 
-  ctx = await restart(env, ctx);
+  ctx = await reload(env, ctx);
   await Promise.all(env.listeners[event].map((f) => f()));
   await ctx.__drain();
   assert.ok(env.tabs.some((t) => t.id === theirs), "sweep " + event + ": the dragged out twin is never closed");
@@ -521,7 +540,7 @@ for (const event of ["startup", "installed"]) {
   env.user.focus(older);
   env.user.launch(A);
   await ctx.__drain();
-  ctx = await restart(env, ctx);
+  ctx = await idle(env, ctx);
   env.user.launch(LEDGER);
   await ctx.__drain();
   assert.equal(groupNamed(env, "Chamberlain").group.windowId, older, "9c: focus order survives a worker restart");
@@ -569,6 +588,41 @@ for (const event of ["startup", "installed"]) {
   assert.equal(env.windows.get(heraldWin).focused, true, "9e: that window focused");
   assert.equal(env.tabs.filter((t) => t.windowId === work).length, 1, "9e: work window untouched");
   console.log("existing group in the herald window -> reused there, window %d focused", heraldWin);
+}
+
+{
+  // 9f. The extension was just reloaded, so the session's focus order is
+  // gone. Work window W1 (older) and W2 (newer) and the herald window H are
+  // open. The user pressed reload on the extensions page in W1, an agent then
+  // shows a page (it opens in W1, moves to H, H is focused and is all the
+  // order holds) and opens the dev server (it opens in H): the new group goes
+  // to W1, the window whose tabs were used last, not W2, which merely comes
+  // later in the window list.
+  const env = fakeChrome();
+  let ctx = load(env.chrome);
+  const w1 = env.user.openWindow("https://mail.example/");
+  const w2 = env.user.openWindow("https://news.example/");
+  env.user.focus(w1);
+  env.user.launch(A);
+  await ctx.__drain();
+  const heraldWin = heraldState(env).groups[0].windowId;
+  env.user.focus(w1);
+  env.user.launch("edge://extensions/");
+  ctx = await reload(env, ctx);
+  await Promise.all(env.listeners.installed.map((f) => f()));
+  await ctx.__drain();
+  assert.equal(env.session.size, 0, "9f: the focus order went with the reload");
+  env.user.launch(B);
+  await ctx.__drain();
+  assert.equal(env.windows.get(heraldWin).focused, true, "9f: the page went to the herald window");
+  env.user.launch(LEDGER);
+  await ctx.__drain();
+  const s = groupNamed(env, "Chamberlain");
+  assert.equal(s.members.length, 1, "9f: grouped");
+  assert.equal(s.group.windowId, w1, "9f: born in W1, the window used last, not W2");
+  assert.equal(env.tabs.filter((t) => t.windowId === w2).length, 1, "9f: W2 untouched");
+  assert.equal(env.windows.size, 3, "9f: no window opened");
+  console.log("new dev group after an extension reload -> window used last %d, not %d", w1, w2);
 }
 
 console.log("ok");

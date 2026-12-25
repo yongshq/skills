@@ -2257,7 +2257,11 @@ class MacBrowser(unittest.TestCase):
         self.assertEqual(calls, [[
             "osascript",
             "-e", "on run argv",
-            "-e", "tell application (item 1 of argv) to open location (item 2 of argv)",
+            "-e", "tell application (item 1 of argv)",
+            "-e", "open location (item 2 of argv)",
+            # To the front, as `open -a` did, extension or not.
+            "-e", "activate",
+            "-e", "end tell",
             "-e", "end run",
             "Microsoft Edge Dev", url]])
         self.assertTrue(calls[0][-1].endswith("#herald"))
@@ -2293,9 +2297,10 @@ class MacBrowser(unittest.TestCase):
         url = "file:///tmp/herald%20page.html#herald"
         result, calls = self.open_with()
         self.assertEqual(calls, [herald.mac_open_command("com.microsoft.edgemac.dev", url, by_id=True)])
-        self.assertEqual(calls[0][:7], ["osascript", "-e", "on run argv", "-e",
-                                        "tell application id (item 1 of argv) to open location (item 2 of argv)",
-                                        "-e", "end run"])
+        self.assertEqual(calls[0][:13], ["osascript", "-e", "on run argv",
+                                         "-e", "tell application id (item 1 of argv)",
+                                         "-e", "open location (item 2 of argv)", "-e", "activate",
+                                         "-e", "end tell", "-e", "end run"])
         self.assertEqual(result[0], "open")
         # After the chosen app failed, too.
         self.apps = {"/Applications/Microsoft Edge Dev.app"}
@@ -2320,10 +2325,14 @@ class MacBrowser(unittest.TestCase):
         self.assertIsNone(herald.default_browser_id(), "unreadable")
 
     def test_install_extension_copies_into_herald_home(self):
+        self.apps = {"/Applications/Microsoft Edge Dev.app"}
         saved = herald.WSL, herald.HERALD_HOME
         herald.WSL, herald.HERALD_HOME = False, self.dir
         try:
             _, out, _ = quiet(herald.install_extension)
+            # The extensions page of the browser herald uses, not always Edge's.
+            os.environ["HERALD_BROWSER"] = "Google Chrome"
+            _, chrome_out, _ = quiet(herald.install_extension)
         finally:
             herald.WSL, herald.HERALD_HOME = saved
         dest = os.path.join(self.dir, "extension")
@@ -2331,6 +2340,29 @@ class MacBrowser(unittest.TestCase):
         self.assertEqual(out.splitlines()[0], dest)
         self.assertIn("edge://extensions", out)
         self.assertIn("Allow access to file URLs", out)
+        self.assertIn("chrome://extensions", chrome_out)
+        self.assertNotIn("edge://", chrome_out)
+
+    def test_the_extensions_page_is_the_browsers_own(self):
+        for browser, page in (("Microsoft Edge Dev", "edge://extensions"),
+                              ("Microsoft Edge", "edge://extensions"),
+                              ("/mnt/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+                               "edge://extensions"),
+                              ("Brave Browser", "brave://extensions"),
+                              ("brave-browser", "brave://extensions"),
+                              ("Google Chrome", "chrome://extensions"),
+                              ("Chromium", "chrome://extensions"),
+                              ("/mnt/c/Program Files/Google/Chrome/Application/chrome.exe",
+                               "chrome://extensions"),
+                              ("", "chrome://extensions")):
+            self.assertEqual(herald.extensions_page(browser), page, browser)
+        # No browser named: the one resolve_browser picks.
+        self.apps = {"/Applications/Microsoft Edge Dev.app"}
+        self.assertEqual(herald.extensions_page(), "edge://extensions")
+        self.config('{"browser": "Brave Browser"}')
+        self.assertEqual(herald.extensions_page(), "brave://extensions")
+        os.environ["HERALD_BROWSER"] = "Google Chrome"
+        self.assertEqual(herald.extensions_page(), "chrome://extensions")
 
 
 class WslBrowser(unittest.TestCase):
@@ -2606,8 +2638,30 @@ class DevServerOpen(unittest.TestCase):
         self.apps = {"/Applications/Microsoft Edge Dev.app", "/Applications/Microsoft Edge.app"}
         out, _ = self.open()
         self.assertEqual(self.calls, [herald.mac_open_command("Microsoft Edge Dev", self.MARKED)])
-        self.assertEqual(out.splitlines(), [self.MARKED,
-                                            "herald: opened in Microsoft Edge Dev, tab group 'Chamberlain'"])
+        ours = "%d.%d.%d" % herald.extension_version(herald.EXTENSION_DIR)[:3]
+        self.assertEqual(out.splitlines(), [
+            self.MARKED,
+            "herald: opened in Microsoft Edge Dev, tab group 'Chamberlain' requested (extension %s "
+            "installed, loaded copy unconfirmed: if not reloaded since installing, press its "
+            "reload icon on edge://extensions)" % ours])
+
+    def test_a_current_copy_is_never_claimed_as_the_loaded_one(self):
+        # --install-extension put this version on disk, but nothing here can
+        # tell whether the browser reloaded it: one line, the group requested,
+        # the reload step on the browser's own extensions page.
+        self.apps = {"/Applications/Microsoft Edge Dev.app"}
+        for browser, page in (("Microsoft Edge Dev", "edge://extensions"),
+                              ("Google Chrome", "chrome://extensions"),
+                              ("Brave Browser", "brave://extensions")):
+            os.environ["HERALD_BROWSER"] = browser
+            out, _ = self.open()
+            lines = out.splitlines()
+            self.assertEqual(len(lines), 2, out)
+            self.assertTrue(lines[1].startswith("herald: opened in %s, tab group 'Chamberlain' "
+                                                "requested (" % browser), lines[1])
+            self.assertIn("unconfirmed", lines[1])
+            self.assertIn("reload icon on %s)" % page, lines[1])
+            self.assertNotIn("tab group 'Chamberlain'\n", out)
 
     def test_the_same_browser_choice_as_pages(self):
         self.apps = {"/Applications/Microsoft Edge Dev.app"}
@@ -2670,6 +2724,16 @@ class DevServerOpen(unittest.TestCase):
                       out.splitlines())
         # The tab still opens, marked, in the herald browser.
         self.assertEqual(self.calls, [herald.mac_open_command("Microsoft Edge Dev", self.MARKED)])
+        # Another herald browser: its own extensions page, never Edge's.
+        for browser, page in (("Google Chrome", "chrome://extensions"),
+                              ("Brave Browser", "brave://extensions")):
+            os.environ["HERALD_BROWSER"] = browser
+            out, _ = self.open()
+            hint = [line for line in out.splitlines() if "extension" in line]
+            self.assertEqual(len(hint), 1, out)
+            self.assertIn("then in %s Load unpacked" % page, hint[0])
+            self.assertNotIn("edge://", out)
+        os.environ.pop("HERALD_BROWSER")
         # No group asked for: no marker and no hint.
         self.calls.clear()
         out, _ = self.open(group=None)
@@ -2710,10 +2774,12 @@ class DevServerOpen(unittest.TestCase):
             with open(path, "w", encoding="utf-8") as fh:
                 json.dump(manifest, fh)
             self.assertFalse(herald.extension_current(), "an older copy")
-            # Numbers, not strings: 1.10 is newer than 1.4, and a newer copy
-            # another checkout installed counts.
-            for version, current in (("1.10.0", True), ("2.0", True), ("1.4", True),
-                                     ("1.3.9", False), ("1.4.0.1", True), ("1.x", False),
+            # Numbers, not strings, against this version (1.4.1): 1.10 is newer
+            # than 1.4, and a newer copy another checkout installed counts.
+            self.assertEqual(herald.extension_version(herald.EXTENSION_DIR), (1, 4, 1, 0))
+            for version, current in (("1.10.0", True), ("2.0", True), ("1.4.1", True),
+                                     ("1.4.1.0", True), ("1.4.1.1", True), ("1.4", False),
+                                     ("1.4.0.9", False), ("1.3.9", False), ("1.x", False),
                                      ("", False), ("1.2.3.4.5", False)):
                 manifest["version"] = version
                 with open(path, "w", encoding="utf-8") as fh:
