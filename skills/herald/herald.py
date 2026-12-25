@@ -37,6 +37,7 @@ import io
 import json
 import os
 import platform
+import plistlib
 import re
 import shutil
 import subprocess
@@ -3174,14 +3175,40 @@ def open_in_browser(path):
 # "Where is ...?" dialog at compile time.
 OPEN_LOCATION = ("on run argv", "tell application (item 1 of argv) to open location (item 2 of argv)",
                  "end run")
+# The same, to an app named by its bundle id: how the system default browser
+# is reached, since LaunchServices records it by id, not by name.
+OPEN_LOCATION_BY_ID = ("on run argv",
+                       "tell application id (item 1 of argv) to open location (item 2 of argv)",
+                       "end run")
+# Where macOS records the default handler for each URL scheme.
+LAUNCH_SERVICES = os.path.expanduser("~/Library/Preferences/com.apple.LaunchServices/"
+                                     "com.apple.launchservices.secure.plist")
 
 
-def mac_open_command(app, url):
-    """The osascript command that opens url, unchanged, in the macOS app."""
+def mac_open_command(app, url, by_id=False):
+    """The osascript command that opens url, unchanged, in the macOS app (by
+    its bundle id when by_id)."""
     cmd = ["osascript"]
-    for line in OPEN_LOCATION:
+    for line in OPEN_LOCATION_BY_ID if by_id else OPEN_LOCATION:
         cmd += ["-e", line]
     return cmd + [app, url]
+
+
+def default_browser_id():
+    """The bundle id of the system default browser (the https handler, else
+    the http one) as LaunchServices records it, or None when it records none."""
+    try:
+        with open(LAUNCH_SERVICES, "rb") as fh:
+            handlers = plistlib.load(fh).get("LSHandlers") or []
+    except (OSError, ValueError, AttributeError, plistlib.InvalidFileException):
+        return None
+    for scheme in ("https", "http"):
+        for entry in handlers:
+            if isinstance(entry, dict) and entry.get("LSHandlerURLScheme") == scheme:
+                bundle = entry.get("LSHandlerRoleAll")
+                if isinstance(bundle, str) and bundle.strip():
+                    return bundle.strip()
+    return None
 
 
 def launch(url, target, seen, default=True):
@@ -3207,11 +3234,21 @@ def launch(url, target, seen, default=True):
                 warn("could not open %s; using the system default browser" % browser)
         if not default:
             return None, None
-        try:
-            subprocess.run(["open", url], check=True, timeout=15, **quiet)
-            return "open", "debug" if seen() else "default"
-        except (OSError, subprocess.SubprocessError):
-            return None, None
+        # The system default browser, by the same `open location`, so the
+        # marker survives: it is told by bundle id, the way LaunchServices
+        # records it. Plain `open url` only when no default is recorded (an
+        # untouched Mac, where it is Safari, which has no extension to group
+        # with anyway) or the default refuses, and then a file URL loses
+        # #herald and the tab opens ungrouped.
+        bundle = default_browser_id()
+        cmds = ([mac_open_command(bundle, url, by_id=True)] if bundle else []) + [["open", url]]
+        for cmd in cmds:
+            try:
+                subprocess.run(cmd, check=True, timeout=15, **quiet)
+                return "open", "debug" if seen() else "default"
+            except (OSError, subprocess.SubprocessError):
+                continue
+        return None, None
 
     chrome = browser or find_chrome()
     if chrome:
@@ -3241,7 +3278,8 @@ def launch(url, target, seen, default=True):
 # ---- a dev server, in a tab group --------------------------------------------
 # `--open-url URL --group NAME` opens a local dev server's page in the herald
 # browser, never the system default, and the extension moves it into a tab
-# group titled NAME (one per name, in the user's current window).
+# group titled NAME (one per name: an existing one wherever it is, a new one
+# in the user's most recent work window, never the herald pages window).
 #
 # The marker is a query parameter, herald-group=NAME, put before the hash, not
 # a hash like #herald: dev apps route on the hash (`#/ledger`), so a hash
@@ -3275,18 +3313,33 @@ def group_url(url, group):
                                     "&".join(kept), parts.fragment))
 
 
-def extension_current():
-    """Whether the installed copy of the extension is this version: the best
-    sign there is that the browser has the rules herald relies on. Loading it
-    is the user's step, so a current copy can still be unloaded."""
-    def version(folder):
-        try:
-            with open(os.path.join(folder, "manifest.json"), encoding="utf-8") as fh:
-                return json.load(fh).get("version")
-        except (OSError, ValueError, AttributeError):
+def extension_version(folder):
+    """The version in folder's manifest.json as a tuple of four numbers
+    (Chrome's "1.3" is 1.3.0.0), or None when there is no readable one."""
+    try:
+        with open(os.path.join(folder, "manifest.json"), encoding="utf-8") as fh:
+            parts = str(json.load(fh)["version"]).split(".")
+        if not 1 <= len(parts) <= 4:
             return None
+        return tuple(int(p) for p in parts) + (0,) * (4 - len(parts))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def extension_current():
+    """Whether the installed copy of the extension is this version or newer:
+    the best sign there is that the browser has the rules herald relies on.
+    Versions compare as numbers, so a newer copy another checkout installed
+    counts. Loading or reloading it is the user's step, so a current copy can
+    still be one the browser has not picked up."""
     home = default_extension_home()
-    return bool(home) and version(home) is not None and version(home) == version(EXTENSION_DIR)
+    installed, ours = (extension_version(home) if home else None), extension_version(EXTENSION_DIR)
+    return installed is not None and ours is not None and installed >= ours
+
+
+def extensions_page():
+    """The browser page where an unpacked extension is loaded and reloaded."""
+    return "edge://extensions" if MAC else "chrome://extensions"
 
 
 def open_url(url, group=None):
@@ -3314,11 +3367,20 @@ def open_url(url, group=None):
                  "default. Set HERALD_BROWSER or \"browser\" in %s."
                  % (url, browser or "none found", why, CONFIG_FILE))
     print(url)
-    print("herald: opened in %s%s" % (opener, ", tab group '%s'" % group if group else ""))
-    if group and not extension_current():
-        print("herald: grouping needs the tab group extension: run `python3 %s "
-              "--install-extension`, then Load unpacked the folder it prints (or press the "
-              "extension's reload icon if it is loaded already)." % os.path.abspath(__file__))
+    if not group:
+        print("herald: opened in %s" % opener)
+    elif extension_current():
+        print("herald: opened in %s, tab group '%s'" % (opener, group))
+    else:
+        # The group is only claimed when the installed extension is known to
+        # handle it; otherwise the tab is there, ungrouped, and one line says
+        # both ways to get the rule: install it, or reload a stale copy.
+        ours = extension_version(EXTENSION_DIR) or (0, 0, 0)
+        print("herald: opened in %s; grouping into '%s' not confirmed" % (opener, group))
+        print("herald: grouping needs the tab group extension %d.%d.%d or newer: run `python3 %s "
+              "--install-extension`, then in %s Load unpacked the folder it prints (first "
+              "time), or press the extension's reload icon there (already loaded)."
+              % (ours[:3] + (os.path.abspath(__file__), extensions_page())))
 
 
 def default_extension_home():
@@ -3359,7 +3421,7 @@ def install_extension(dest=None):
                                    capture_output=True, text=True).stdout.strip() or dest
         except (subprocess.CalledProcessError, OSError):
             pass
-    page = "edge://extensions" if MAC else "chrome://extensions"
+    page = extensions_page()
     print(shown)
     print("herald: extension copied. First time: open %s, turn on Developer mode, "
           "Load unpacked, pick the folder above, then in its Details turn on Allow "

@@ -15,10 +15,11 @@ const SRC = fileURLToPath(new URL("../extension/background.js", import.meta.url)
 
 function fakeChrome() {
   let nextId = 1;
-  const windows = new Map(); // id -> {id, focused}
+  const windows = new Map(); // id -> {id, focused, type}
   const tabs = []; // ordered: {id, windowId, url, groupId, active}
   const groups = new Map(); // id -> {id, windowId, title, color, collapsed}
-  const listeners = { created: [], updated: [], startup: [], installed: [] };
+  const listeners = { created: [], updated: [], startup: [], installed: [], focus: [] };
+  const session = new Map(); // chrome.storage.session: outlives the worker, not the browser
   let lastFocused = null;
 
   const tabGet = (id) => {
@@ -42,6 +43,7 @@ function fakeChrome() {
   const setFocused = (id) => {
     for (const w of windows.values()) w.focused = w.id === id;
     lastFocused = id;
+    listeners.focus.forEach((f) => f(id));
   };
 
   const chrome = {
@@ -88,8 +90,9 @@ function fakeChrome() {
       onUpdated: { addListener: (f) => listeners.updated.push(f) },
     },
     windows: {
+      WINDOW_ID_NONE: -1,
       async create({ tabId }) {
-        const w = { id: nextId++, focused: false };
+        const w = { id: nextId++, focused: false, type: "normal" };
         windows.set(w.id, w);
         const t = tabGet(tabId);
         t.windowId = w.id;
@@ -102,6 +105,16 @@ function fakeChrome() {
       async update(id, props) {
         if (!windows.has(id)) throw new Error("No window with id: " + id);
         if (props.focused) setFocused(id);
+      },
+      async getAll({ windowTypes } = {}) {
+        return [...windows.values()].filter((w) => !windowTypes || windowTypes.includes(w.type)).map((w) => ({ ...w }));
+      },
+      onFocusChanged: { addListener: (f) => listeners.focus.push(f) },
+    },
+    storage: {
+      session: {
+        async get(key) { return session.has(key) ? { [key]: structuredClone(session.get(key)) } : {}; },
+        async set(items) { for (const [k, v] of Object.entries(items)) session.set(k, structuredClone(v)); },
       },
     },
     tabGroups: {
@@ -117,7 +130,7 @@ function fakeChrome() {
   // Browser-side actions the trace drives.
   const user = {
     openWindow(url) {
-      const w = { id: nextId++, focused: false };
+      const w = { id: nextId++, focused: false, type: "normal" };
       windows.set(w.id, w);
       setFocused(w.id);
       tabs.push({ id: nextId++, windowId: w.id, url, groupId: -1, active: true });
@@ -155,6 +168,14 @@ function load(chrome) {
   const ctx = vm.createContext({ chrome, console, URL });
   vm.runInContext(readFileSync(SRC, "utf8") + "\n;globalThis.__drain = () => queue;", ctx);
   return ctx;
+}
+
+// The worker stopped and started again (idle, or the extension reloaded): a
+// fresh copy of the script, nothing in memory, chrome.storage.session kept.
+async function restart(env, ctx) {
+  await ctx.__drain();
+  for (const list of Object.values(env.listeners)) list.length = 0;
+  return load(env.chrome);
 }
 
 const A = "file:///C:/cache/herald/s-aaaa.html#herald";
@@ -421,6 +442,133 @@ function groupNamed(env, title) {
   assert.equal(s.group.windowId, win, "dev cold start: in its own window, no second one");
   assert.equal(env.windows.size, 1, "dev cold start: one window");
   console.log("dev cold start -> window %d, group '%s'", win, s.group.title);
+}
+
+// Trace 8: the Chamberlain group holds a tab on #/ledger and the user has a
+// second tab on #/ledger they dragged out of it. The browser restarts with its
+// session, or the extension is reloaded: the sweep finds both, and the dragged
+// out one is not closed as a duplicate.
+for (const event of ["startup", "installed"]) {
+  const env = fakeChrome();
+  let ctx = load(env.chrome);
+  env.user.openWindow("https://mail.example/");
+  env.user.launch(LEDGER);
+  env.user.launch(ACCOUNTS);
+  await ctx.__drain();
+  const theirs = env.tabs.find((t) => t.url === ACCOUNTS).id;
+  env.user.navigate(theirs, LEDGER);
+  await ctx.__drain();
+  env.user.ungroup(theirs);
+  assert.equal(env.tabs.find((t) => t.id === theirs).groupId, -1, "sweep " + event + ": set up, dragged out");
+  assert.equal(groupNamed(env, "Chamberlain").members.length, 1, "sweep " + event + ": set up, one tab grouped");
+
+  ctx = await restart(env, ctx);
+  await Promise.all(env.listeners[event].map((f) => f()));
+  await ctx.__drain();
+  assert.ok(env.tabs.some((t) => t.id === theirs), "sweep " + event + ": the dragged out twin is never closed");
+  assert.equal(env.tabs.filter((t) => t.url === LEDGER).length, 2, "sweep " + event + ": both ledger tabs stay");
+  assert.equal(groupNamed(env, "Chamberlain").groups.length, 1, "sweep " + event + ": still one group");
+  console.log("sweep on %s, ungrouped twin -> kept, ledger tabs %d", event,
+    env.tabs.filter((t) => t.url === LEDGER).length);
+}
+
+// Trace 9: which window a dev group lives in. An existing group is reused
+// wherever it is; a new one is born in the most recently focused normal window
+// that is not the herald pages window, or a new window when there is none.
+{
+  // 9a. An agent just showed a herald page, so the herald window is in front
+  // and the dev tab opens there: the new group goes to the work window.
+  const env = fakeChrome();
+  const ctx = load(env.chrome);
+  const work = env.user.openWindow("https://mail.example/");
+  env.user.launch(A);
+  await ctx.__drain();
+  const heraldWin = heraldState(env).groups[0].windowId;
+  assert.equal(env.windows.get(heraldWin).focused, true, "9a: herald window in front");
+  env.user.launch(LEDGER);
+  await ctx.__drain();
+  const s = groupNamed(env, "Chamberlain");
+  assert.equal(s.members.length, 1, "9a: grouped");
+  assert.equal(s.group.windowId, work, "9a: born in the work window, not the herald window");
+  assert.equal(env.windows.get(work).focused, true, "9a: work window focused");
+  assert.ok(env.tabs.filter((t) => t.windowId === heraldWin).every((t) => t.url === A), "9a: herald window holds herald pages only");
+  assert.equal(env.windows.size, 2, "9a: no window opened");
+  console.log("new dev group, herald window in front -> work window %d, not herald window %d", work, heraldWin);
+}
+{
+  // 9b. Two work windows: the one focused last before the herald page wins,
+  // not merely the last one listed.
+  const env = fakeChrome();
+  const ctx = load(env.chrome);
+  const older = env.user.openWindow("https://mail.example/");
+  const newer = env.user.openWindow("https://news.example/");
+  env.user.focus(older);
+  env.user.launch(A);
+  await ctx.__drain();
+  env.user.launch(LEDGER);
+  await ctx.__drain();
+  assert.equal(groupNamed(env, "Chamberlain").group.windowId, older, "9b: the most recently focused work window");
+  assert.equal(env.tabs.filter((t) => t.windowId === newer).length, 1, "9b: the other window untouched");
+  console.log("new dev group, two work windows -> most recently focused %d, not %d", older, newer);
+}
+{
+  // 9c. The same after the worker went idle and started again: the focus
+  // order is kept in chrome.storage.session, not only in memory.
+  const env = fakeChrome();
+  let ctx = load(env.chrome);
+  const older = env.user.openWindow("https://mail.example/");
+  env.user.openWindow("https://news.example/");
+  env.user.focus(older);
+  env.user.launch(A);
+  await ctx.__drain();
+  ctx = await restart(env, ctx);
+  env.user.launch(LEDGER);
+  await ctx.__drain();
+  assert.equal(groupNamed(env, "Chamberlain").group.windowId, older, "9c: focus order survives a worker restart");
+  console.log("new dev group after a worker restart -> most recently focused %d", older);
+}
+{
+  // 9d. Only the herald window is open: the new group gets a window of its own.
+  const env = fakeChrome();
+  const ctx = load(env.chrome);
+  const heraldWin = env.user.openWindow(A);
+  await Promise.all(env.listeners.startup.map((f) => f()));
+  await ctx.__drain();
+  assert.equal(heraldState(env).groups[0].windowId, heraldWin, "9d: herald window is the only one");
+  env.user.launch(LEDGER);
+  await ctx.__drain();
+  const s = groupNamed(env, "Chamberlain");
+  assert.equal(s.members.length, 1, "9d: grouped");
+  assert.notEqual(s.group.windowId, heraldWin, "9d: not in the herald window");
+  assert.equal(env.windows.size, 2, "9d: one new window");
+  assert.equal(env.windows.get(s.group.windowId).focused, true, "9d: new window focused");
+  assert.equal(heraldState(env).members.length, 1, "9d: herald group untouched");
+  console.log("new dev group, herald window alone -> new window %d", s.group.windowId);
+}
+{
+  // 9e. A Chamberlain group already lives in the herald window (made there by
+  // an older version, or dragged there): it is still the group. The next tab
+  // joins it there, even from the work window, and that window is focused.
+  const env = fakeChrome();
+  const ctx = load(env.chrome);
+  const work = env.user.openWindow("https://mail.example/");
+  env.user.launch(A);
+  await ctx.__drain();
+  const heraldWin = heraldState(env).groups[0].windowId;
+  const old = { id: 900, windowId: heraldWin, url: LEDGER, groupId: -1, active: false };
+  env.tabs.push(old);
+  const gid = await env.chrome.tabs.group({ tabIds: old.id, createProperties: { windowId: heraldWin } });
+  await env.chrome.tabGroups.update(gid, { title: "Chamberlain", color: "red" });
+  env.user.focus(work);
+  env.user.launch(ACCOUNTS);
+  await ctx.__drain();
+  const s = groupNamed(env, "Chamberlain");
+  assert.equal(s.groups.length, 1, "9e: no second Chamberlain group");
+  assert.equal(s.members.length, 2, "9e: joined the existing group");
+  assert.ok(s.members.every((t) => t.windowId === heraldWin), "9e: moved to the group's window");
+  assert.equal(env.windows.get(heraldWin).focused, true, "9e: that window focused");
+  assert.equal(env.tabs.filter((t) => t.windowId === work).length, 1, "9e: work window untouched");
+  console.log("existing group in the herald window -> reused there, window %d focused", heraldWin);
 }
 
 console.log("ok");

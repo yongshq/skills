@@ -45,20 +45,27 @@ python3 <skill folder>/herald.py --open-url http://localhost:5173/#/ledger --gro
 - It opens in the herald browser (the same choice as pages, below), never the
   system default: if that browser cannot open it, it fails and says so.
 - `--group NAME` names the tab group, usually the project ("Chamberlain"). The
-  tab group extension puts the tab in that group in the user's current window,
-  makes the group the first time and reuses it after, one group per name with
-  its own fixed colour, and a route already open in the group is brought
-  forward instead of opened twice.
+  tab group extension puts the tab in that group, one group per name with its
+  own fixed colour, and a route already open in the group is brought forward
+  instead of opened twice. A group with that name that already exists is always
+  used, in whatever window it is, and that window comes to the front. A new
+  group is made in the user's most recently focused normal window, never the
+  herald pages window, or in a new window when there is no other.
 - The name rides on the URL as a `herald-group=NAME` query parameter, placed
   before the hash, so a hash route like `#/ledger` keeps working. It stays in
   the address bar; the app and its dev server ignore it.
 - Only local servers are grouped: `localhost`, `127.0.0.1`, `[::1]`,
   `*.localhost` and `*.test`. Any other host opens ungrouped, with no
   parameter added.
-- Without the extension the tab still opens, ungrouped, and herald prints one
-  line saying how to install it. Pass that on; installing it is the user's step.
+- Without the extension, or with an installed copy older than this one
+  (versions compare as numbers), the tab still opens, ungrouped, and herald
+  prints one line saying how to install it or, if it is loaded already, to
+  press its reload icon on `edge://extensions`. Pass that on; installing and
+  reloading it are the user's steps.
 
-It prints the URL it opened, then `opened in <browser>, tab group '<name>'`.
+It prints the URL it opened, then `opened in <browser>, tab group '<name>'`
+when the installed extension is current, else `opened in <browser>; grouping
+into '<name>' not confirmed` and that one line.
 
 ## Never hand-write the page
 
@@ -219,11 +226,13 @@ Pass it from the very first render, or the user gets two pages of one thing.
 
 On macOS a page opens in `Microsoft Edge Dev` when
 `Microsoft Edge Dev.app` is in `/Applications` or `~/Applications`, else
-`Microsoft Edge`, else the system default (`open`). The app is named on every
+`Microsoft Edge`, else the system default. The app is named on every
 open, so the system default browser is never changed. The URL goes to the app
 by AppleScript `open location`, through `osascript`, never `open -a`: that
 drops the `#herald` of a file URL, and the extension then leaves the tab
-ungrouped. Override the app with the `HERALD_BROWSER` environment variable, or `{"browser": "<app>"}` in
+ungrouped. The system default (only when the chosen app fails or none is
+installed) gets the same `open location`, told by the bundle id LaunchServices
+records for https; plain `open` is the last resort, and it loses the marker. Override the app with the `HERALD_BROWSER` environment variable, or `{"browser": "<app>"}` in
 `~/.herald/config.json` (the variable wins).
 
 On WSL the page opens in Windows Chrome, into the debug profile
@@ -248,7 +257,7 @@ one. `extension/` is a small Chromium extension (Edge and Chrome alike) that
 moves every page opened with the `#herald` marker into one window, in one tab
 group titled "Herald Artifacts", and closes a duplicate tab of the same page.
 It also puts each dev server opened with `--open-url URL --group NAME` into a
-group titled NAME in the user's current window (see above). Without it, pages
+group titled NAME (see above for which window). Without it, pages
 and dev servers open as ordinary tabs. Loading it is the user's step; never
 drive their browser.
 
@@ -261,8 +270,9 @@ drive their browser.
 4. In the extension's **Details**, turn on **Allow access to file URLs**.
 
 After a change to `extension/`, rerun step 1 and press the extension's reload
-icon. Dev server groups need version 1.3.0 or later; `--open-url --group`
-says so when the installed copy is older.
+icon. Dev server groups need version 1.4.0 or later (1.4.0 adds the window
+choice and the `storage` permission for it); `--open-url --group` says so
+when the installed copy is older, comparing versions as numbers.
 
 ### What a reload does to the user's edits
 

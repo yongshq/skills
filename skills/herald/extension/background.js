@@ -16,13 +16,17 @@
 //
 // The "tabs" permission already shows every tab's URL and tab groups need no
 // host access, so neither rule needs host permissions; the manifest keeps only
-// the file:///* one it always had.
+// the file:///* one it always had. "storage" is for the focus order below.
 //
-// No state is kept. The group itself is the record: whichever window holds a
-// group with the rule's title is that rule's window, so a worker restart, a
-// closed window or a group the user dragged elsewhere all resolve on the next
-// tab.
+// The group itself is the record: whichever window holds a group with the
+// rule's title is that rule's window, so a worker restart, a closed window or
+// a group the user dragged elsewhere all resolve on the next tab. The one
+// thing kept beside it is the order the user last focused their normal
+// windows in, for where a new dev group is born (see workWindow); it lives in
+// chrome.storage.session, so it outlives the worker going idle but not the
+// browser.
 
+const HERALD_TITLE = "Herald Artifacts";
 const DEV_PARAM = "herald-group";
 const DEV_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const DEV_SUFFIXES = [".localhost", ".test"];
@@ -49,7 +53,7 @@ const RULES = [
     // A file: page whose hash is exactly #herald.
     match(url) {
       return url.protocol === "file:" && url.hash === "#herald"
-        ? { title: "Herald Artifacts", color: "blue" }
+        ? { title: HERALD_TITLE, color: "blue" }
         : null;
     },
     // Two tabs showing the same page are the same page, whatever the hash says.
@@ -80,8 +84,9 @@ const RULES = [
         return raw || "";
       }
     },
-    // The group opens in the window the user is working in: a dev server is
-    // something they test beside their work, not a pile of pages to set aside.
+    // A new group opens in the window the user is working in, never the
+    // herald pages window: a dev server is something they test beside their
+    // work, not a pile of pages to set aside. See workWindow.
     ownWindow: false,
     // The app navigates inside its tab (a hash route, a reload), and every
     // such step carries the marker on. Only a tab just opened is a duplicate
@@ -115,6 +120,53 @@ function ruleFor(url) {
 async function findGroup(title) {
   const groups = await chrome.tabGroups.query({ title });
   return groups.find((g) => g.title === title) || null;
+}
+
+// Normal windows, most recently focused first, as far as the worker has seen.
+// Read from chrome.storage.session once per worker life, then kept in step.
+const FOCUS_KEY = "focusOrder";
+let focusOrder = null;
+
+async function focusHistory() {
+  if (focusOrder === null) {
+    try {
+      focusOrder = (await chrome.storage.session.get(FOCUS_KEY))[FOCUS_KEY] || [];
+    } catch (e) {
+      focusOrder = [];
+    }
+  }
+  return focusOrder;
+}
+
+async function noteFocus(windowId) {
+  if (windowId === chrome.windows.WINDOW_ID_NONE) {
+    return; // focus left the browser, or went to a popup or devtools window
+  }
+  const order = await focusHistory();
+  focusOrder = [windowId, ...order.filter((id) => id !== windowId)].slice(0, 32);
+  await chrome.storage.session.set({ [FOCUS_KEY]: focusOrder });
+}
+
+// Where a new dev group is born: the most recently focused normal window that
+// is not the one holding the herald pages, or null for a new window when there
+// is no other. The tab's own window comes first, since the browser opened it
+// in the last focused normal window; when that is the herald window (an agent
+// just showed a page there), the next one back in the focus order; with no
+// order recorded yet, any other normal window.
+async function workWindow(tab) {
+  const herald = await findGroup(HERALD_TITLE);
+  const avoid = herald ? herald.windowId : null;
+  const normal = (await chrome.windows.getAll({ windowTypes: ["normal"] })).map((w) => w.id);
+  const usable = (id) => id !== avoid && normal.includes(id);
+  if (usable(tab.windowId)) {
+    return tab.windowId;
+  }
+  const recent = (await focusHistory()).find(usable);
+  if (recent !== undefined) {
+    return recent;
+  }
+  const other = normal.filter(usable);
+  return other.length ? other[other.length - 1] : null;
 }
 
 async function focus(tabId, windowId) {
@@ -160,41 +212,61 @@ async function place(tabId, url, target, fresh) {
   // First page for this rule. A herald page becomes the herald window: a window
   // holding only this tab (the browser was not running) is used as it is; otherwise
   // the tab leaves the window the user is working in for a new one of its
-  // own. A rule without ownWindow groups the tab where it opened.
+  // own. A rule without ownWindow groups the tab in the user's work window.
   let windowId = tab.windowId;
-  const siblings = await chrome.tabs.query({ windowId });
-  if (rule.ownWindow && siblings.length > 1) {
-    const win = await chrome.windows.create({ tabId, focused: true });
-    windowId = win.id;
+  if (rule.ownWindow) {
+    const siblings = await chrome.tabs.query({ windowId });
+    if (siblings.length > 1) {
+      windowId = (await chrome.windows.create({ tabId, focused: true })).id;
+    }
+  } else {
+    windowId = await workWindow(tab);
+    if (windowId === null) {
+      windowId = (await chrome.windows.create({ tabId, focused: true })).id;
+    } else if (windowId !== tab.windowId) {
+      await chrome.tabs.move(tabId, { windowId, index: -1 });
+    }
   }
   const groupId = await chrome.tabs.group({ tabIds: tabId, createProperties: { windowId } });
   await chrome.tabGroups.update(groupId, { title: target.title, color: target.color, collapsed: false });
   await focus(tabId, windowId);
 }
 
-// One tab at a time. Two pages opened together would otherwise both find no
-// group and each create a window.
+// One job at a time. Two pages opened together would otherwise both find no
+// group and each create a window, and a focus change is recorded in the order
+// it came.
 let queue = Promise.resolve();
 
-// fresh: the tab was just opened (or found at startup), so a twin already in
-// the group makes it a duplicate.
-function enqueue(tabId, url, target, fresh) {
-  queue = queue.then(() => place(tabId, url, target, fresh).catch((err) => console.warn(target.rule.name + ":", err)));
+function serial(name, job) {
+  queue = queue.then(() => job().catch((err) => console.warn(name + ":", err)));
   return queue;
 }
 
+// fresh: the tab was just opened, so a twin already in the group makes it a
+// duplicate.
+function enqueue(tabId, url, target, fresh) {
+  return serial(target.rule.name, () => place(tabId, url, target, fresh));
+}
+
 // Marked tabs that arrived while the worker was not listening: the browser started
-// by the page itself, or the extension just installed or reloaded.
+// by the page itself, or the extension just installed or reloaded. A herald
+// page found this way is fresh. A dev tab is not: a restored session or a
+// reload also brings back tabs the user dragged out of the group onto a route
+// another tab shows, and those are never closed.
 async function sweep() {
   const tabs = await chrome.tabs.query({});
   for (const tab of tabs) {
     const target = ruleFor(tab.url);
     if (target) {
-      enqueue(tab.id, tab.url, target, true);
+      enqueue(tab.id, tab.url, target, !target.rule.twinsOnlyWhenNew);
     }
   }
   return queue;
 }
+
+chrome.windows.onFocusChanged.addListener((windowId) => {
+  serial("focus", () => noteFocus(windowId));
+}, { windowTypes: ["normal"] });
 
 chrome.tabs.onCreated.addListener((tab) => {
   const url = tab.pendingUrl || tab.url;

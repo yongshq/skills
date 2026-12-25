@@ -50,14 +50,18 @@ Browser choice on macOS, first match wins:
    `{"browser": "Microsoft Edge Dev"}`. A file that is not valid JSON is warned
    about and ignored.
 3. `Microsoft Edge Dev` when `Microsoft Edge Dev.app` is in `/Applications` or
-   `~/Applications`, else `Microsoft Edge`, else the system default (`open`).
+   `~/Applications`, else `Microsoft Edge`, else the system default (below).
 
 The app is named on every open, so the system default browser is never
 changed. The URL goes to the app by AppleScript (`osascript`, `tell application
 "<app>" to open location "<url>"`), which launches the app when it is not
 running. Not `open -a`: it hands a file URL over as a plain file and drops its
 `#herald`, so the extension never groups the tab. If opening in the chosen
-app fails, the page opens in the system default. Under WSL, pages open in Windows Chrome, in the debug profile when the
+app fails (or none is installed), the page opens in the system default, told
+by bundle id the same way (`tell application id "<id>" to open location`,
+the id read from LaunchServices' https handler) so `#herald` survives; plain
+`open <url>` is the last resort, when no default is recorded or it refuses,
+and then a file URL loses its marker and the tab opens ungrouped. Under WSL, pages open in Windows Chrome, in the debug profile when the
 debug Chrome is listening. `--which-browser` prints the choice and why, and
 whether the debug port answers.
 
@@ -126,16 +130,27 @@ whether the debug port answers.
   (`http://localhost:5173/?herald-group=Chamberlain#/ledger`): dev apps route
   on the hash, so a hash marker like the pages' `#herald` would break the
   route. The parameter stays in the URL; apps and dev servers ignore unknown
-  query parameters. The extension moves the tab into a group titled NAME in
-  the window the user is in, makes it the first time and reuses it after (one
-  group per name, its colour a hash of the name), and closes a new tab whose
-  origin, path and hash route a tab in the group already shows, bringing that
-  one forward. A tab already in use that navigates onto such a route is never
-  closed. Another host opens ungrouped and unmarked. When the installed copy
-  of the extension is missing or older than this one, one line says to run
-  `--install-extension` and Load unpacked; the tab still opens, ungrouped.
-  The extension needs no new permission for this: `tabs` already shows it
-  every tab's URL.
+  query parameters. The extension moves the tab into a group titled NAME,
+  one group per name, its colour a hash of the name. A group with that title
+  that already exists is always the one, in whatever window it is: the tab
+  moves there and that window is focused. A new group is made in the most
+  recently focused normal window that is not the one holding "Herald
+  Artifacts" (the tab moves there when the browser put it in the herald
+  window), or in a new window when there is no other; the extension keeps the
+  order windows were focused in in `chrome.storage.session` for this. It closes
+  a new tab whose origin, path and hash route a tab in the group already
+  shows, bringing that one forward. A tab already in use that navigates onto
+  such a route is never closed, nor is one found on browser start or
+  extension reload (a tab the user dragged out of the group comes back with
+  the session). Another host opens ungrouped and unmarked. herald prints
+  `tab group 'NAME'` only when the installed copy of the extension is this
+  version or newer (versions compare as numbers); otherwise it says grouping
+  is not confirmed, and one line says to run `--install-extension`, then Load
+  unpacked on `edge://extensions` the first time or press the extension's
+  reload icon there if it is loaded already. The tab still opens. A copy
+  installed but not yet reloaded cannot be told apart from here. The
+  extension needs `tabs` (every tab's URL), `tabGroups` and `storage` (the
+  focus order), and no host permission for this.
 
 ## Migrating from loupe
 

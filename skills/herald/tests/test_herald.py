@@ -18,6 +18,7 @@ import io
 import itertools
 import json
 import os
+import plistlib
 import re
 import shutil
 import subprocess
@@ -2177,15 +2178,17 @@ class MacBrowser(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="herald-mac-")
         self.apps = set()
-        self.saved = (herald.MAC, herald.CONFIG_FILE, herald.os.path.isdir, os.environ.get("HERALD_BROWSER"))
+        self.saved = (herald.MAC, herald.CONFIG_FILE, herald.os.path.isdir, os.environ.get("HERALD_BROWSER"),
+                      herald.LAUNCH_SERVICES)
         isdir = os.path.isdir
         herald.MAC = True
         herald.CONFIG_FILE = os.path.join(self.dir, "config.json")
+        herald.LAUNCH_SERVICES = os.path.join(self.dir, "launchservices.plist")  # none recorded
         herald.os.path.isdir = lambda p: p in self.apps or (not p.endswith(".app") and isdir(p))
         os.environ.pop("HERALD_BROWSER", None)
 
     def tearDown(self):
-        herald.MAC, herald.CONFIG_FILE, herald.os.path.isdir, browser = self.saved
+        herald.MAC, herald.CONFIG_FILE, herald.os.path.isdir, browser, herald.LAUNCH_SERVICES = self.saved
         if browser is None:
             os.environ.pop("HERALD_BROWSER", None)
         else:
@@ -2277,6 +2280,44 @@ class MacBrowser(unittest.TestCase):
         # No browser installed: the system default, by plain `open`.
         self.apps = set()
         self.assertEqual(self.open_with()[1], [["open", url]])
+
+    def default_browser(self, handlers):
+        with open(herald.LAUNCH_SERVICES, "wb") as fh:
+            plistlib.dump({"LSHandlers": handlers}, fh, fmt=plistlib.FMT_BINARY)
+
+    def test_the_default_browser_is_told_by_bundle_id_so_the_marker_survives(self):
+        # Plain `open url` hands a file URL over as a document and drops
+        # #herald; `open location` sent to the default browser keeps it.
+        self.default_browser([{"LSHandlerURLScheme": "mailto", "LSHandlerRoleAll": "com.apple.mail"},
+                              {"LSHandlerURLScheme": "https", "LSHandlerRoleAll": "com.microsoft.edgemac.dev"}])
+        url = "file:///tmp/herald%20page.html#herald"
+        result, calls = self.open_with()
+        self.assertEqual(calls, [herald.mac_open_command("com.microsoft.edgemac.dev", url, by_id=True)])
+        self.assertEqual(calls[0][:7], ["osascript", "-e", "on run argv", "-e",
+                                        "tell application id (item 1 of argv) to open location (item 2 of argv)",
+                                        "-e", "end run"])
+        self.assertEqual(result[0], "open")
+        # After the chosen app failed, too.
+        self.apps = {"/Applications/Microsoft Edge Dev.app"}
+        _, calls = self.open_with(fail=("Microsoft Edge Dev",))
+        self.assertEqual(calls, [herald.mac_open_command("Microsoft Edge Dev", url),
+                                 herald.mac_open_command("com.microsoft.edgemac.dev", url, by_id=True)])
+        # The default refuses it: plain `open` is the last resort.
+        self.apps = set()
+        _, calls = self.open_with(fail=("com.microsoft.edgemac.dev",))
+        self.assertEqual(calls, [herald.mac_open_command("com.microsoft.edgemac.dev", url, by_id=True),
+                                 ["open", url]])
+
+    def test_default_browser_id_reads_launch_services(self):
+        self.assertIsNone(herald.default_browser_id(), "nothing recorded")
+        self.default_browser([{"LSHandlerURLScheme": "http", "LSHandlerRoleAll": "org.mozilla.firefox"}])
+        self.assertEqual(herald.default_browser_id(), "org.mozilla.firefox")
+        self.default_browser([{"LSHandlerURLScheme": "http", "LSHandlerRoleAll": "org.mozilla.firefox"},
+                              {"LSHandlerURLScheme": "https", "LSHandlerRoleAll": "com.brave.Browser"}])
+        self.assertEqual(herald.default_browser_id(), "com.brave.Browser", "https wins")
+        with open(herald.LAUNCH_SERVICES, "wb") as fh:
+            fh.write(b"not a plist")
+        self.assertIsNone(herald.default_browser_id(), "unreadable")
 
     def test_install_extension_copies_into_herald_home(self):
         saved = herald.WSL, herald.HERALD_HOME
@@ -2618,6 +2659,15 @@ class DevServerOpen(unittest.TestCase):
         self.assertEqual(len(hint), 1, out)
         self.assertIn("--install-extension", hint[0])
         self.assertIn("Load unpacked", hint[0])
+        # A copy installed but never reloaded looks the same from here, so the
+        # line says how to reload it too.
+        self.assertIn("edge://extensions", hint[0])
+        self.assertIn("reload icon", hint[0])
+        self.assertIn("%d.%d.%d or newer" % herald.extension_version(herald.EXTENSION_DIR)[:3], hint[0])
+        # The group is not claimed when it cannot be confirmed.
+        self.assertNotIn("tab group 'Chamberlain'", out)
+        self.assertIn("herald: opened in Microsoft Edge Dev; grouping into 'Chamberlain' not confirmed",
+                      out.splitlines())
         # The tab still opens, marked, in the herald browser.
         self.assertEqual(self.calls, [herald.mac_open_command("Microsoft Edge Dev", self.MARKED)])
         # No group asked for: no marker and no hint.
@@ -2625,6 +2675,7 @@ class DevServerOpen(unittest.TestCase):
         out, _ = self.open(group=None)
         self.assertEqual(self.calls, [herald.mac_open_command("Microsoft Edge Dev", self.URL)])
         self.assertNotIn("extension", out)
+        self.assertEqual(out.splitlines(), [self.URL, "herald: opened in Microsoft Edge Dev"])
 
     def test_a_web_url_opens_ungrouped_and_unmarked(self):
         self.apps = {"/Applications/Microsoft Edge Dev.app"}
@@ -2659,6 +2710,15 @@ class DevServerOpen(unittest.TestCase):
             with open(path, "w", encoding="utf-8") as fh:
                 json.dump(manifest, fh)
             self.assertFalse(herald.extension_current(), "an older copy")
+            # Numbers, not strings: 1.10 is newer than 1.4, and a newer copy
+            # another checkout installed counts.
+            for version, current in (("1.10.0", True), ("2.0", True), ("1.4", True),
+                                     ("1.3.9", False), ("1.4.0.1", True), ("1.x", False),
+                                     ("", False), ("1.2.3.4.5", False)):
+                manifest["version"] = version
+                with open(path, "w", encoding="utf-8") as fh:
+                    json.dump(manifest, fh)
+                self.assertEqual(herald.extension_current(), current, version)
         finally:
             herald.WSL, herald.HERALD_HOME = saved
 
