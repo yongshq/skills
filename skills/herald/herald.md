@@ -30,6 +30,36 @@ status line, a single sentence. A page the user has to switch to is worse than
 a paragraph already in front of them. Rough line: one short draft, or under a
 screen of prose, stays in the terminal.
 
+## A dev server for the user to test
+
+When you run a project's dev server and the user wants to try it ("open the
+dev server", "show me the app in the browser", "open it in a tab group"),
+open it with herald, always, never with a bare `open`, `xdg-open` or `start`
+(those land in the system default browser, which may not be the one the user
+develops in):
+
+```sh
+python3 <skill folder>/herald.py --open-url http://localhost:5173/#/ledger --group Chamberlain
+```
+
+- It opens in the herald browser (the same choice as pages, below), never the
+  system default: if that browser cannot open it, it fails and says so.
+- `--group NAME` names the tab group, usually the project ("Chamberlain"). The
+  tab group extension puts the tab in that group in the user's current window,
+  makes the group the first time and reuses it after, one group per name with
+  its own fixed colour, and a route already open in the group is brought
+  forward instead of opened twice.
+- The name rides on the URL as a `herald-group=NAME` query parameter, placed
+  before the hash, so a hash route like `#/ledger` keeps working. It stays in
+  the address bar; the app and its dev server ignore it.
+- Only local servers are grouped: `localhost`, `127.0.0.1`, `[::1]`,
+  `*.localhost` and `*.test`. Any other host opens ungrouped, with no
+  parameter added.
+- Without the extension the tab still opens, ungrouped, and herald prints one
+  line saying how to install it. Pass that on; installing it is the user's step.
+
+It prints the URL it opened, then `opened in <browser>, tab group '<name>'`.
+
 ## Never hand-write the page
 
 Do not write, edit or patch herald HTML, and do not style anything inline. The
@@ -174,6 +204,7 @@ stealing focus mid-thought does.
 | Migrating an old JSON page into Markdown | `--extract PAGE` |
 | Which browser opens pages, and why | `--which-browser` |
 | Copy the tab group extension for loading | `--install-extension` |
+| A dev server for the user to test, in a tab group | `--open-url URL --group NAME` |
 
 A Markdown page's channel is derived from the file's path; a JSON page's
 channel is the agent session (from `CLAUDE_CODE_SESSION_ID`, else `session`),
@@ -214,7 +245,9 @@ Browsers have no command line flag for tab groups; only an extension can make
 one. `extension/` is a small Chromium extension (Edge and Chrome alike) that
 moves every page opened with the `#herald` marker into one window, in one tab
 group titled "Herald Artifacts", and closes a duplicate tab of the same page.
-Without it, pages open as ordinary tabs. Loading it is the user's step; never
+It also puts each dev server opened with `--open-url URL --group NAME` into a
+group titled NAME in the user's current window (see above). Without it, pages
+and dev servers open as ordinary tabs. Loading it is the user's step; never
 drive their browser.
 
 1. `python3 <skill folder>/herald.py --install-extension` copies it to
@@ -226,7 +259,8 @@ drive their browser.
 4. In the extension's **Details**, turn on **Allow access to file URLs**.
 
 After a change to `extension/`, rerun step 1 and press the extension's reload
-icon.
+icon. Dev server groups need version 1.3.0 or later; `--open-url --group`
+says so when the installed copy is older.
 
 ### What a reload does to the user's edits
 

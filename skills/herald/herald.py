@@ -10,6 +10,7 @@ Usage:
     python3 herald.py --extract PAGE.html > notes.md
     python3 herald.py --install-extension [PATH]
     python3 herald.py --which-browser
+    python3 herald.py --open-url http://localhost:5173/#/ledger --group Chamberlain
 
 Writes the page and prints its path. Pass --open to also launch a browser,
 and only when the user has asked to see it. A Markdown file (.md, or any
@@ -21,6 +22,9 @@ shows the newest. A JSON
 payload renders the block list. --extract prints best-effort notes Markdown
 recovered from an existing page, for migrating it. --install-extension
 copies the tab group extension to where the browser loads it from.
+--open-url opens a local dev server's page in the herald browser (never the
+system default), and with --group NAME the extension puts it in a tab group
+titled NAME.
 
 See herald.md for the Markdown conventions and the payload schema.
 """
@@ -3156,7 +3160,17 @@ def open_in_browser(path):
     debug browser, whose tabs debug_targets can see, else "default". opener
     is None when nothing could open it.
     """
-    url = file_url(path) + HERALD_MARKER
+    return launch(file_url(path) + HERALD_MARKER, path, lambda: wait_for_tab(path))
+
+
+def launch(url, target, seen, default=True):
+    """Open url in the herald browser: the one resolve_browser picks.
+
+    target is what the system default handler is given when no herald
+    browser can open it, and seen() says whether the tab reached the debug
+    browser. With default=False the system default is never used: a None
+    opener instead. Returns (opener, profile) as open_in_browser does.
+    """
     quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
     browser, _ = resolve_browser()
 
@@ -3164,12 +3178,17 @@ def open_in_browser(path):
         if browser:
             try:
                 subprocess.run(["open", "-a", browser, url], check=True, timeout=15, **quiet)
-                return browser, "debug" if wait_for_tab(path) else "default"
+                return browser, "debug" if seen() else "default"
             except (OSError, subprocess.SubprocessError):
+                if not default:
+                    warn("could not open %s" % browser)
+                    return None, None
                 warn("could not open %s; using the system default browser" % browser)
+        if not default:
+            return None, None
         try:
             subprocess.run(["open", url], check=True, timeout=15, **quiet)
-            return "open", "debug" if wait_for_tab(path) else "default"
+            return "open", "debug" if seen() else "default"
         except (OSError, subprocess.SubprocessError):
             return None, None
 
@@ -3182,18 +3201,103 @@ def open_in_browser(path):
             return chrome, "debug" if profile_args else "default"
         except OSError:
             pass
+    if not default:
+        return None, None
 
     # No Chrome: fall back to the default handler, which will land as a tab.
     for cmd in ("wslview", "xdg-open", "open"):
         if shutil.which(cmd):
             try:
-                subprocess.run([cmd, path], check=True, **quiet)
+                subprocess.run([cmd, target], check=True, **quiet)
                 print("herald: Chrome not found, opened with %s (likely a tab)" % cmd,
                       file=sys.stderr)
                 return cmd, "default"
             except subprocess.CalledProcessError:
                 continue
     return None, None
+
+
+# ---- a dev server, in a tab group --------------------------------------------
+# `--open-url URL --group NAME` opens a local dev server's page in the herald
+# browser, never the system default, and the extension moves it into a tab
+# group titled NAME (one per name, in the user's current window).
+#
+# The marker is a query parameter, herald-group=NAME, put before the hash, not
+# a hash like #herald: dev apps route on the hash (`#/ledger`), so a hash
+# marker would break the route. The browser hands the parameter to the
+# extension in the tab's URL, and it survives the app's own hash navigation.
+# It stays in the URL: an unknown query parameter is ignored by the app and its
+# dev server, and taking it out would need a navigation or a script in the page.
+# Only local hosts get it (the extension's rule matches the same list), so a
+# project name is never sent to a server on the open web.
+GROUP_PARAM = "herald-group"
+DEV_HOSTS = ("localhost", "127.0.0.1", "::1")
+DEV_SUFFIXES = (".localhost", ".test")
+HERALD_GROUP = "Herald Artifacts"
+
+
+def is_dev_host(host):
+    """Whether a URL host is a local dev server the extension groups."""
+    host = (host or "").lower()
+    return host in DEV_HOSTS or any(host.endswith(s) and len(host) > len(s)
+                                    for s in DEV_SUFFIXES)
+
+
+def group_url(url, group):
+    """url with herald-group=group added to its query, before its hash. Any
+    herald-group already there is replaced; everything else is kept as is."""
+    parts = urllib.parse.urlsplit(url)
+    kept = [p for p in parts.query.split("&")
+            if p and urllib.parse.unquote_plus(p.split("=", 1)[0]) != GROUP_PARAM]
+    kept.append(GROUP_PARAM + "=" + urllib.parse.quote(group, safe=""))
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path or "/",
+                                    "&".join(kept), parts.fragment))
+
+
+def extension_current():
+    """Whether the installed copy of the extension is this version: the best
+    sign there is that the browser has the rules herald relies on. Loading it
+    is the user's step, so a current copy can still be unloaded."""
+    def version(folder):
+        try:
+            with open(os.path.join(folder, "manifest.json"), encoding="utf-8") as fh:
+                return json.load(fh).get("version")
+        except (OSError, ValueError, AttributeError):
+            return None
+    home = default_extension_home()
+    return bool(home) and version(home) is not None and version(home) == version(EXTENSION_DIR)
+
+
+def open_url(url, group=None):
+    """--open-url: a dev server's page in the herald browser, in a tab group
+    named `group` when the extension is loaded."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme.lower() not in ("http", "https") or not parts.netloc:
+        sys.exit("herald: --open-url takes an http(s) URL, e.g. http://localhost:5173/#/")
+    if group is not None:
+        group = group.strip()
+        if not group:
+            sys.exit("herald: --group needs a name, e.g. the project's")
+        if group == HERALD_GROUP:
+            sys.exit("herald: '%s' is the group for herald pages; name the project" % HERALD_GROUP)
+        if is_dev_host(parts.hostname):
+            url = group_url(url, group)
+        else:
+            warn("%s is not a local dev server (localhost, 127.0.0.1, [::1], *.localhost, "
+                 "*.test); opening it ungrouped" % parts.hostname)
+            group = None
+    opener, _ = launch(url, url, lambda: False, default=False)
+    if opener is None:
+        browser, why = resolve_browser()
+        sys.exit("herald: could not open %s in the herald browser (%s: %s); never the system "
+                 "default. Set HERALD_BROWSER or \"browser\" in %s."
+                 % (url, browser or "none found", why, CONFIG_FILE))
+    print(url)
+    print("herald: opened in %s%s" % (opener, ", tab group '%s'" % group if group else ""))
+    if group and not extension_current():
+        print("herald: grouping needs the tab group extension: run `python3 %s "
+              "--install-extension`, then Load unpacked the folder it prints (or press the "
+              "extension's reload icon if it is loaded already)." % os.path.abspath(__file__))
 
 
 def default_extension_home():
@@ -3272,6 +3376,23 @@ def main():
     if "--which-browser" in args:
         which_browser()
         return
+
+    if "--open-url" in args:
+        values = {}
+        rest = list(args)
+        for flag in ("--open-url", "--group"):
+            if flag in rest:
+                i = rest.index(flag)
+                if i + 1 >= len(rest) or rest[i + 1].startswith("--"):
+                    sys.exit("herald: %s needs a value" % flag)
+                values[flag] = rest[i + 1]
+                rest = rest[:i] + rest[i + 2:]
+        if rest:
+            sys.exit("herald: --open-url takes only --group, not %s" % " ".join(rest))
+        open_url(values["--open-url"], values.get("--group"))
+        return
+    if "--group" in args:
+        sys.exit("herald: --group goes with --open-url URL")
 
     if "--extract" in args:
         i = args.index("--extract")

@@ -29,6 +29,7 @@ python3 skills/herald/herald.py FOLDER [--recursive] [--title T] [--open | --for
 python3 skills/herald/herald.py payload.json [--open] [--channel NAME] [--out PATH]
 python3 skills/herald/herald.py --which-browser
 python3 skills/herald/herald.py --install-extension [PATH]
+python3 skills/herald/herald.py --open-url URL [--group NAME]
 python3 skills/herald/herald.py --extract PAGE.html
 ```
 
@@ -113,6 +114,25 @@ whether the debug port answers.
   answer, the saved state is trusted.
 - **Timeline.** Built in the browser from the page's dated sections: a rail on
   wide windows, a sticky expandable bar on narrow ones.
+- **Dev servers.** `--open-url URL --group NAME` is how an agent opens a dev
+  server for the user to test: always this, never a bare `open`. The URL opens
+  in the same browser pages do, and never the system default: when that
+  browser cannot open it, the command fails. With `--group`, a local URL
+  (`localhost`, `127.0.0.1`, `[::1]`, `*.localhost`, `*.test`) gets a
+  `herald-group=NAME` query parameter, placed before the hash
+  (`http://localhost:5173/?herald-group=Chamberlain#/ledger`): dev apps route
+  on the hash, so a hash marker like the pages' `#herald` would break the
+  route. The parameter stays in the URL; apps and dev servers ignore unknown
+  query parameters. The extension moves the tab into a group titled NAME in
+  the window the user is in, makes it the first time and reuses it after (one
+  group per name, its colour a hash of the name), and closes a new tab whose
+  origin, path and hash route a tab in the group already shows, bringing that
+  one forward. A tab already in use that navigates onto such a route is never
+  closed. Another host opens ungrouped and unmarked. When the installed copy
+  of the extension is missing or older than this one, one line says to run
+  `--install-extension` and Load unpacked; the tab still opens, ungrouped.
+  The extension needs no new permission for this: `tabs` already shows it
+  every tab's URL.
 
 ## Migrating from loupe
 

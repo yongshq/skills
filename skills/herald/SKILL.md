@@ -1,6 +1,6 @@
 ---
 name: herald
-description: Put agent output in front of the user as a styled local HTML page in their browser, rendered from a markdown file (or a JSON block list), with a floating timeline of the file's dated sections, editable draft boxes with copy buttons, facts, stat tiles, before and after images, and video. Re-rendering refreshes the already-open tab instead of opening a new one. Several files or a folder render as a booklet: each file's page with a sidebar listing them all, newest first. Use when the user says "herald this", "herald it", "open the herald page for this", "/herald", "show me", "open that in the browser", "herald these", "herald this folder", "herald X's reports", when you have written drafts they will paste elsewhere, or when a plan or writeup is long enough that scrolling the terminal for it would be awkward.
+description: Put agent output in front of the user as a styled local HTML page in their browser, rendered from a markdown file (or a JSON block list), with a floating timeline of the file's dated sections, editable draft boxes with copy buttons, facts, stat tiles, before and after images, and video. Re-rendering refreshes the already-open tab instead of opening a new one. Several files or a folder render as a booklet: each file's page with a sidebar listing them all, newest first. Use when the user says "herald this", "herald it", "open the herald page for this", "/herald", "show me", "open that in the browser", "herald these", "herald this folder", "herald X's reports", when you have written drafts they will paste elsewhere, or when a plan or writeup is long enough that scrolling the terminal for it would be awkward. Also opens a local dev server for the user to test in the herald browser, inside a tab group named after the project: use it, never a bare `open`, when the user says "open the dev server", "run and show the dev server", "show me the app in the browser", "open it in a tab group" or "tab group".
 user-invocable: true
 allowed-tools:
   - Read
@@ -27,6 +27,7 @@ python3 ~/.claude/skills/herald/herald.py <file.md>          # render
 python3 ~/.claude/skills/herald/herald.py <file.md> --open   # render and show it
 python3 ~/.claude/skills/herald/herald.py a.md b.md --open   # a booklet of several files
 python3 ~/.claude/skills/herald/herald.py <folder> --open    # a folder's booklet
+python3 ~/.claude/skills/herald/herald.py --open-url http://localhost:5173/#/ --group Chamberlain  # a dev server, in a tab group
 ```
 
 "Herald these", "herald this folder" or "herald X's reports" is a booklet: pick
@@ -43,6 +44,10 @@ artifact" for something, "show me"). "Herald this" always means render and
 open. If the skill is installed somewhere other than `~/.claude/skills/herald/`,
 use `herald.py` from this skill's folder instead. For a quick JSON page, write
 the payload to the session scratchpad and pass its path.
+
+A dev server the user wants to test always opens with `--open-url URL --group
+<project>`, never a bare `open`: see "A dev server for the user to test" in
+`herald.md`.
 
 Use `Write`/`Edit` to update the markdown and `Bash` to run `herald.py`. Never
 write or edit the generated HTML.

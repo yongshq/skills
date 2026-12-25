@@ -20,4 +20,7 @@ apply the relevant method file when its trigger matches. Currently available:
   page with a timeline of the file's dated sections and refreshes the
   already-open tab on re-render. Several files or a folder render as a booklet
   ("herald these", "herald this folder", "herald X's reports"): pass them all
-  in one run. Never hand-write the HTML.
+  in one run. Never hand-write the HTML. To open a dev server for the user to
+  test ("open the dev server", "show me the app in the browser", "tab group"),
+  run `python3 skills/herald/herald.py --open-url URL --group <project>`,
+  never a bare `open`.

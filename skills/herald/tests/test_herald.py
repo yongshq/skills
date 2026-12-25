@@ -2454,6 +2454,214 @@ HAND_EDIT = (
     '<textarea spellcheck="true">Hello, thanks.</textarea>\n</section>\n')
 
 
+class DevServerUrl(unittest.TestCase):
+    """--open-url --group marks a dev server's URL with a herald-group query
+    parameter, before the hash, since dev apps route on the hash."""
+
+    def test_no_query_puts_the_marker_before_the_hash_route(self):
+        self.assertEqual(herald.group_url("http://localhost:5173/#/ledger", "Chamberlain"),
+                         "http://localhost:5173/?herald-group=Chamberlain#/ledger")
+        self.assertEqual(herald.group_url("http://localhost:5173/", "Chamberlain"),
+                         "http://localhost:5173/?herald-group=Chamberlain")
+
+    def test_an_existing_query_is_kept_and_extended(self):
+        self.assertEqual(herald.group_url("http://localhost:5173/app?a=1&b=x%20y#/ledger", "Chamberlain"),
+                         "http://localhost:5173/app?a=1&b=x%20y&herald-group=Chamberlain#/ledger")
+        # A marker already there is replaced, not doubled.
+        self.assertEqual(herald.group_url("http://localhost:5173/?herald-group=Old&a=1#/x", "New"),
+                         "http://localhost:5173/?a=1&herald-group=New#/x")
+
+    def test_a_hash_route_with_its_own_query_is_left_alone(self):
+        self.assertEqual(herald.group_url("http://localhost:5173/#/ledger?month=12", "Chamberlain"),
+                         "http://localhost:5173/?herald-group=Chamberlain#/ledger?month=12")
+
+    def test_no_path_gets_one_and_ipv6_hosts_survive(self):
+        self.assertEqual(herald.group_url("http://localhost:5173", "Chamberlain"),
+                         "http://localhost:5173/?herald-group=Chamberlain")
+        self.assertEqual(herald.group_url("http://[::1]:5173/#/ledger", "Chamberlain"),
+                         "http://[::1]:5173/?herald-group=Chamberlain#/ledger")
+
+    def test_the_name_is_percent_encoded(self):
+        url = herald.group_url("http://localhost:5173/#/", "My App & Co")
+        self.assertEqual(url, "http://localhost:5173/?herald-group=My%20App%20%26%20Co#/")
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+        self.assertEqual(query["herald-group"], ["My App & Co"])
+
+    def test_which_hosts_are_local_dev_servers(self):
+        for host in ("localhost", "LOCALHOST", "127.0.0.1", "::1", "app.localhost", "chamberlain.test"):
+            self.assertTrue(herald.is_dev_host(host), host)
+        for host in ("example.com", "localhost.example.com", "127.0.0.2", ".test", "test", None, ""):
+            self.assertFalse(herald.is_dev_host(host), host)
+
+
+class DevServerOpen(unittest.TestCase):
+    """open_url goes through the same browser choice as pages, and never falls
+    back to the system default browser."""
+
+    URL = "http://localhost:5173/#/ledger"
+    MARKED = "http://localhost:5173/?herald-group=Chamberlain#/ledger"
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="herald-dev-")
+        self.apps = set()
+        self.current = True
+        self.calls = []
+        self.saved = (herald.MAC, herald.CONFIG_FILE, herald.os.path.isdir, os.environ.get("HERALD_BROWSER"),
+                      herald.subprocess.run, herald.subprocess.Popen, herald.extension_current,
+                      herald.find_chrome, herald.debug_profile_args)
+        isdir = os.path.isdir
+        herald.MAC = True
+        herald.CONFIG_FILE = os.path.join(self.dir, "config.json")
+        herald.os.path.isdir = lambda p: p in self.apps or (not p.endswith(".app") and isdir(p))
+        os.environ.pop("HERALD_BROWSER", None)
+        herald.extension_current = lambda: self.current
+        self.fail_apps = ()
+
+        def run(cmd, **kw):
+            self.calls.append(cmd)
+            if len(cmd) > 2 and cmd[2] in self.fail_apps:
+                raise subprocess.CalledProcessError(1, cmd)
+            return subprocess.CompletedProcess(cmd, 0)
+
+        herald.subprocess.run = run
+        herald.subprocess.Popen = lambda cmd, **kw: self.calls.append(cmd)
+
+    def tearDown(self):
+        (herald.MAC, herald.CONFIG_FILE, herald.os.path.isdir, browser,
+         herald.subprocess.run, herald.subprocess.Popen, herald.extension_current,
+         herald.find_chrome, herald.debug_profile_args) = self.saved
+        if browser is None:
+            os.environ.pop("HERALD_BROWSER", None)
+        else:
+            os.environ["HERALD_BROWSER"] = browser
+        shutil.rmtree(self.dir)
+
+    def open(self, url=URL, group="Chamberlain"):
+        """open_url's stdout and stderr, or the SystemExit it raised."""
+        try:
+            _, out, err = quiet(herald.open_url, url, group)
+        except SystemExit as e:
+            return e, None
+        return out, err
+
+    def test_it_opens_in_the_herald_browser_with_the_marker(self):
+        self.apps = {"/Applications/Microsoft Edge Dev.app", "/Applications/Microsoft Edge.app"}
+        out, _ = self.open()
+        self.assertEqual(self.calls, [["open", "-a", "Microsoft Edge Dev", self.MARKED]])
+        self.assertEqual(out.splitlines(), [self.MARKED,
+                                            "herald: opened in Microsoft Edge Dev, tab group 'Chamberlain'"])
+
+    def test_the_same_browser_choice_as_pages(self):
+        self.apps = {"/Applications/Microsoft Edge Dev.app"}
+        with open(herald.CONFIG_FILE, "w", encoding="utf-8") as fh:
+            fh.write('{"browser": "Firefox"}')
+        self.open()
+        os.environ["HERALD_BROWSER"] = "Safari"
+        self.open()
+        self.assertEqual([c[2] for c in self.calls], ["Firefox", "Safari"])
+
+    def test_never_the_system_default(self):
+        # The chosen app fails: no plain `open` after it.
+        self.apps = {"/Applications/Microsoft Edge Dev.app"}
+        self.fail_apps = ("Microsoft Edge Dev",)
+        failed, _ = self.open()
+        self.assertIsInstance(failed, SystemExit)
+        self.assertIn("never the system default", str(failed))
+        self.assertEqual(self.calls, [["open", "-a", "Microsoft Edge Dev", self.MARKED]])
+        # No herald browser at all: nothing runs.
+        self.calls.clear()
+        self.apps = set()
+        failed, _ = self.open()
+        self.assertIsInstance(failed, SystemExit)
+        self.assertEqual(self.calls, [])
+
+    def test_wsl_opens_in_chrome_and_never_the_default_handler(self):
+        herald.MAC = False
+        chrome = "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe"
+        herald.find_chrome = lambda: chrome
+        herald.debug_profile_args = lambda: ["--user-data-dir=C:\\ChromeDebug"]
+        self.open()
+        self.assertEqual(self.calls, [[chrome, "--user-data-dir=C:\\ChromeDebug", self.MARKED]])
+        self.calls.clear()
+        herald.find_chrome = lambda: None
+        saved = herald.shutil.which
+        herald.shutil.which = lambda name: name  # xdg-open and friends "exist"
+        try:
+            failed, _ = self.open()
+        finally:
+            herald.shutil.which = saved
+        self.assertIsInstance(failed, SystemExit)
+        self.assertEqual(self.calls, [])
+
+    def test_without_the_extension_one_line_says_how_to_install_it(self):
+        self.apps = {"/Applications/Microsoft Edge Dev.app"}
+        self.current = False
+        out, _ = self.open()
+        hint = [line for line in out.splitlines() if "extension" in line]
+        self.assertEqual(len(hint), 1, out)
+        self.assertIn("--install-extension", hint[0])
+        self.assertIn("Load unpacked", hint[0])
+        # The tab still opens, marked, in the herald browser.
+        self.assertEqual(self.calls, [["open", "-a", "Microsoft Edge Dev", self.MARKED]])
+        # No group asked for: no marker and no hint.
+        self.calls.clear()
+        out, _ = self.open(group=None)
+        self.assertEqual(self.calls, [["open", "-a", "Microsoft Edge Dev", self.URL]])
+        self.assertNotIn("extension", out)
+
+    def test_a_web_url_opens_ungrouped_and_unmarked(self):
+        self.apps = {"/Applications/Microsoft Edge Dev.app"}
+        out, err = self.open("https://example.com/#/ledger")
+        self.assertEqual(self.calls, [["open", "-a", "Microsoft Edge Dev", "https://example.com/#/ledger"]])
+        self.assertIn("not a local dev server", err)
+        self.assertNotIn("tab group", out)
+
+    def test_bad_input_is_refused_before_anything_opens(self):
+        self.apps = {"/Applications/Microsoft Edge Dev.app"}
+        for url, group, said in (("file:///tmp/x.html", "X", "http(s) URL"),
+                                 ("localhost:5173", "X", "http(s) URL"),
+                                 (self.URL, "  ", "needs a name"),
+                                 (self.URL, "Herald Artifacts", "herald pages")):
+            failed, _ = self.open(url, group)
+            self.assertIsInstance(failed, SystemExit, url)
+            self.assertIn(said, str(failed))
+        self.assertEqual(self.calls, [])
+
+    def test_extension_current_compares_the_installed_copy(self):
+        herald.extension_current = self.saved[6]
+        saved = herald.WSL, herald.HERALD_HOME
+        herald.WSL, herald.HERALD_HOME = False, self.dir
+        try:
+            self.assertFalse(herald.extension_current(), "no copy installed")
+            quiet(herald.install_extension)
+            self.assertTrue(herald.extension_current(), "a fresh copy")
+            path = os.path.join(self.dir, "extension", "manifest.json")
+            with open(path, encoding="utf-8") as fh:
+                manifest = json.load(fh)
+            manifest["version"] = "1.2.0"
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(manifest, fh)
+            self.assertFalse(herald.extension_current(), "an older copy")
+        finally:
+            herald.WSL, herald.HERALD_HOME = saved
+
+
+class DevServerCli(unittest.TestCase):
+    """The flags themselves; only refusals, so no browser is ever started."""
+
+    setUp, tearDown, run_herald = Cli.setUp, Cli.tearDown, Cli.run_herald
+
+    def test_the_flags_refuse_what_they_cannot_open(self):
+        for args, said in ((["--group", "Chamberlain"], "--group goes with --open-url"),
+                           (["--open-url"], "--open-url needs a value"),
+                           (["--open-url", "http://localhost:5173/", "--group"], "--group needs a value"),
+                           (["--open-url", "http://localhost:5173/", "--open"], "takes only --group"),
+                           (["--open-url", "ftp://localhost/", "--group", "X"], "http(s) URL")):
+            res = self.run_herald(*args)
+            self.assertNotEqual(res.returncode, 0, args)
+            self.assertIn(said, res.stderr, args)
+
+
 class Extract(unittest.TestCase):
     def setUp(self):
         page, _ = herald.build(OLD_PAYLOAD)
