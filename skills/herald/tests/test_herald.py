@@ -2230,7 +2230,7 @@ class MacBrowser(unittest.TestCase):
 
         def run(cmd, **kw):
             calls.append(cmd)
-            if len(cmd) > 2 and cmd[2] in fail:
+            if cmd[0] == "osascript" and cmd[-2] in fail:
                 raise subprocess.CalledProcessError(1, cmd)
             return subprocess.CompletedProcess(cmd, 0)
 
@@ -2244,18 +2244,35 @@ class MacBrowser(unittest.TestCase):
         finally:
             herald.subprocess.run, herald.wait_for_tab, herald.shutil.which = saved
 
-    def test_it_opens_with_open_dash_a_and_the_marker(self):
+    def test_it_opens_the_whole_marked_url_by_open_location(self):
+        # Not `open -a`: it hands a file URL over as a document and drops
+        # #herald, so the extension never groups the tab.
         self.apps = {"/Applications/Microsoft Edge Dev.app"}
         url = "file:///tmp/herald%20page.html#herald"
         result, calls = self.open_with()
         self.assertEqual(result, ("Microsoft Edge Dev", "debug"))
-        self.assertEqual(calls, [["open", "-a", "Microsoft Edge Dev", url]])
+        self.assertEqual(calls, [[
+            "osascript",
+            "-e", "on run argv",
+            "-e", "tell application (item 1 of argv) to open location (item 2 of argv)",
+            "-e", "end run",
+            "Microsoft Edge Dev", url]])
+        self.assertTrue(calls[0][-1].endswith("#herald"))
+
+    def test_the_url_and_app_go_in_as_arguments_never_into_the_script(self):
+        # A quote or backslash in either cannot break or change the script.
+        app, url = 'Odd "Browser" \\ Beta', 'http://localhost:5173/?q="a\\b"#/x'
+        cmd = herald.mac_open_command(app, url)
+        self.assertEqual(cmd[-2:], [app, url])
+        script = [cmd[i + 1] for i, part in enumerate(cmd) if part == "-e"]
+        self.assertEqual(script, list(herald.OPEN_LOCATION))
+        self.assertFalse(any(app in line or url in line for line in script))
 
     def test_a_failed_app_falls_back_to_the_default_browser(self):
         self.apps = {"/Applications/Microsoft Edge Dev.app"}
         result, calls = self.open_with(fail=("Microsoft Edge Dev",))
         url = "file:///tmp/herald%20page.html#herald"
-        self.assertEqual(calls, [["open", "-a", "Microsoft Edge Dev", url], ["open", url]])
+        self.assertEqual(calls, [herald.mac_open_command("Microsoft Edge Dev", url), ["open", url]])
         self.assertEqual(result[0], "open")
         # No browser installed: the system default, by plain `open`.
         self.apps = set()
@@ -2519,7 +2536,7 @@ class DevServerOpen(unittest.TestCase):
 
         def run(cmd, **kw):
             self.calls.append(cmd)
-            if len(cmd) > 2 and cmd[2] in self.fail_apps:
+            if cmd[0] == "osascript" and cmd[-2] in self.fail_apps:
                 raise subprocess.CalledProcessError(1, cmd)
             return subprocess.CompletedProcess(cmd, 0)
 
@@ -2547,7 +2564,7 @@ class DevServerOpen(unittest.TestCase):
     def test_it_opens_in_the_herald_browser_with_the_marker(self):
         self.apps = {"/Applications/Microsoft Edge Dev.app", "/Applications/Microsoft Edge.app"}
         out, _ = self.open()
-        self.assertEqual(self.calls, [["open", "-a", "Microsoft Edge Dev", self.MARKED]])
+        self.assertEqual(self.calls, [herald.mac_open_command("Microsoft Edge Dev", self.MARKED)])
         self.assertEqual(out.splitlines(), [self.MARKED,
                                             "herald: opened in Microsoft Edge Dev, tab group 'Chamberlain'"])
 
@@ -2558,7 +2575,7 @@ class DevServerOpen(unittest.TestCase):
         self.open()
         os.environ["HERALD_BROWSER"] = "Safari"
         self.open()
-        self.assertEqual([c[2] for c in self.calls], ["Firefox", "Safari"])
+        self.assertEqual([c[-2] for c in self.calls], ["Firefox", "Safari"])
 
     def test_never_the_system_default(self):
         # The chosen app fails: no plain `open` after it.
@@ -2567,7 +2584,7 @@ class DevServerOpen(unittest.TestCase):
         failed, _ = self.open()
         self.assertIsInstance(failed, SystemExit)
         self.assertIn("never the system default", str(failed))
-        self.assertEqual(self.calls, [["open", "-a", "Microsoft Edge Dev", self.MARKED]])
+        self.assertEqual(self.calls, [herald.mac_open_command("Microsoft Edge Dev", self.MARKED)])
         # No herald browser at all: nothing runs.
         self.calls.clear()
         self.apps = set()
@@ -2602,17 +2619,17 @@ class DevServerOpen(unittest.TestCase):
         self.assertIn("--install-extension", hint[0])
         self.assertIn("Load unpacked", hint[0])
         # The tab still opens, marked, in the herald browser.
-        self.assertEqual(self.calls, [["open", "-a", "Microsoft Edge Dev", self.MARKED]])
+        self.assertEqual(self.calls, [herald.mac_open_command("Microsoft Edge Dev", self.MARKED)])
         # No group asked for: no marker and no hint.
         self.calls.clear()
         out, _ = self.open(group=None)
-        self.assertEqual(self.calls, [["open", "-a", "Microsoft Edge Dev", self.URL]])
+        self.assertEqual(self.calls, [herald.mac_open_command("Microsoft Edge Dev", self.URL)])
         self.assertNotIn("extension", out)
 
     def test_a_web_url_opens_ungrouped_and_unmarked(self):
         self.apps = {"/Applications/Microsoft Edge Dev.app"}
         out, err = self.open("https://example.com/#/ledger")
-        self.assertEqual(self.calls, [["open", "-a", "Microsoft Edge Dev", "https://example.com/#/ledger"]])
+        self.assertEqual(self.calls, [herald.mac_open_command("Microsoft Edge Dev", "https://example.com/#/ledger")])
         self.assertIn("not a local dev server", err)
         self.assertNotIn("tab group", out)
 

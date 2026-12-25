@@ -217,11 +217,13 @@ Pass it from the very first render, or the user gets two pages of one thing.
 
 ### Which browser, and the tab check
 
-On macOS a page opens with `open -a "Microsoft Edge Dev"` when
+On macOS a page opens in `Microsoft Edge Dev` when
 `Microsoft Edge Dev.app` is in `/Applications` or `~/Applications`, else
 `Microsoft Edge`, else the system default (`open`). The app is named on every
-open, so the system default browser is never changed. Override it with the
-`HERALD_BROWSER` environment variable, or `{"browser": "<app>"}` in
+open, so the system default browser is never changed. The URL goes to the app
+by AppleScript `open location`, through `osascript`, never `open -a`: that
+drops the `#herald` of a file URL, and the extension then leaves the tab
+ungrouped. Override the app with the `HERALD_BROWSER` environment variable, or `{"browser": "<app>"}` in
 `~/.herald/config.json` (the variable wins).
 
 On WSL the page opens in Windows Chrome, into the debug profile

@@ -3163,6 +3163,27 @@ def open_in_browser(path):
     return launch(file_url(path) + HERALD_MARKER, path, lambda: wait_for_tab(path))
 
 
+# macOS: a URL goes to the named app as an AppleScript `open location`, not
+# `open -a APP URL`. `open` hands a file URL to LaunchServices as a document,
+# so the browser gets the bare file and the #herald marker is lost: the tab is
+# never grouped. `open location` sends the URL itself (a GetURL Apple event),
+# fragment and query included, and `tell application` launches the app first
+# when it is not running. The app name and the URL go in as arguments, never
+# spliced into the script, so no quote or backslash in either needs escaping,
+# and a name the system does not know is a runtime error rather than a
+# "Where is ...?" dialog at compile time.
+OPEN_LOCATION = ("on run argv", "tell application (item 1 of argv) to open location (item 2 of argv)",
+                 "end run")
+
+
+def mac_open_command(app, url):
+    """The osascript command that opens url, unchanged, in the macOS app."""
+    cmd = ["osascript"]
+    for line in OPEN_LOCATION:
+        cmd += ["-e", line]
+    return cmd + [app, url]
+
+
 def launch(url, target, seen, default=True):
     """Open url in the herald browser: the one resolve_browser picks.
 
@@ -3177,7 +3198,7 @@ def launch(url, target, seen, default=True):
     if MAC:
         if browser:
             try:
-                subprocess.run(["open", "-a", browser, url], check=True, timeout=15, **quiet)
+                subprocess.run(mac_open_command(browser, url), check=True, timeout=15, **quiet)
                 return browser, "debug" if seen() else "default"
             except (OSError, subprocess.SubprocessError):
                 if not default:

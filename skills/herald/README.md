@@ -38,7 +38,7 @@ Environment:
 | Variable | Default | Meaning |
 |----------|---------|---------|
 | `HERALD_HOME` | `~/.herald` | Where pages (`pages/`), `config.json` and the extension copy live. |
-| `HERALD_BROWSER` | see below | macOS: the app to open pages with (`open -a`). Elsewhere: a browser command. |
+| `HERALD_BROWSER` | see below | macOS: the app to open pages with (an AppleScript `open location`). Elsewhere: a browser command. |
 | `HERALD_DEBUG_PORT` | `9222` on macOS, `9223` under WSL | DevTools port of the debug browser, asked for its tabs before opening. |
 | `HERALD_PROFILE_DIR` | `%USERPROFILE%\ChromeDebug` | WSL only: the debug Chrome's profile folder. |
 | `HERALD_TICKET_URL` | unset | Browse URL a ticket key in a page title is appended to, e.g. `https://example.atlassian.net/browse/`. Unset: no link. |
@@ -53,8 +53,11 @@ Browser choice on macOS, first match wins:
    `~/Applications`, else `Microsoft Edge`, else the system default (`open`).
 
 The app is named on every open, so the system default browser is never
-changed. If opening in the chosen app fails, the page opens in the system
-default. Under WSL, pages open in Windows Chrome, in the debug profile when the
+changed. The URL goes to the app by AppleScript (`osascript`, `tell application
+"<app>" to open location "<url>"`), which launches the app when it is not
+running. Not `open -a`: it hands a file URL over as a plain file and drops its
+`#herald`, so the extension never groups the tab. If opening in the chosen
+app fails, the page opens in the system default. Under WSL, pages open in Windows Chrome, in the debug profile when the
 debug Chrome is listening. `--which-browser` prints the choice and why, and
 whether the debug port answers.
 
