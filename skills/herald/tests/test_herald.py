@@ -3836,9 +3836,14 @@ Nothing new from the supplier.
                                       text=True, check=True).stdout.strip()
 
             url = ("file:" + win(path).replace("\\", "/")) if ON_WINDOWS else "file://" + path
+            # HOME is a scratch folder for the run, so Chromium finds no login
+            # keychain and macOS puts up a "Keychain Not Found" dialog on the
+            # user's screen: a mock keychain and a plain password store keep
+            # it off the keychain entirely.
             dom = subprocess.run(
                 [CHROME, "--headless=new", "--disable-gpu", "--no-first-run",
-                 "--no-default-browser-check", "--user-data-dir=" + win(os.path.join(tmp, "profile")),
+                 "--no-default-browser-check", "--use-mock-keychain", "--password-store=basic",
+                 "--user-data-dir=" + win(os.path.join(tmp, "profile")),
                  "--window-size=" + size, "--virtual-time-budget=%d" % budget, "--dump-dom", url],
                 capture_output=True, text=True, timeout=90,
                 cwd="/mnt/c" if ON_WINDOWS else None).stdout
