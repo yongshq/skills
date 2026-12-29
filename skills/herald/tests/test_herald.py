@@ -60,6 +60,19 @@ import extract  # noqa: E402
 import herald  # noqa: E402
 import markdown  # noqa: E402
 
+# No test starts the user's debug Edge or opens a tab in it: the two calls
+# that would are refused for the whole run. DebugEdge puts the real ones back,
+# against a stub port and a faked edge-debug.
+REAL_DEBUG_EDGE = {name: getattr(herald, name) for name in ("start_debug_edge", "debug_new_tab")}
+
+
+def _no_real_debug_edge(*args, **kw):
+    raise AssertionError("a test reached the real debug Edge Dev")
+
+
+for _name in REAL_DEBUG_EDGE:
+    setattr(herald, _name, _no_real_debug_edge)
+
 # A ticket link only when HERALD_TICKET_URL says where to; tests that want one
 # set it, and nothing depends on the caller's environment.
 TRACKER = "https://tracker.example.com/browse/"
@@ -2171,9 +2184,10 @@ class DebugPortCheck(unittest.TestCase):
 
 
 class MacBrowser(unittest.TestCase):
-    """macOS opens pages with `open -a`, naming the app on every open, so the
-    system default browser is never changed: HERALD_BROWSER, else the config
-    file, else Microsoft Edge Dev, else Microsoft Edge, else the default."""
+    """macOS opens pages by `open location`, naming the app on every open, so
+    the system default browser is never changed: HERALD_BROWSER, else the
+    config file, else Microsoft Edge Dev (through its debug port, see
+    DebugEdge), else Microsoft Edge, else the default."""
 
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="herald-mac-")
@@ -2249,11 +2263,12 @@ class MacBrowser(unittest.TestCase):
 
     def test_it_opens_the_whole_marked_url_by_open_location(self):
         # Not `open -a`: it hands a file URL over as a document and drops
-        # #herald, so the extension never groups the tab.
-        self.apps = {"/Applications/Microsoft Edge Dev.app"}
+        # #herald, so the extension never groups the tab. Edge, not Edge Dev:
+        # Edge Dev goes through its debug port instead (DebugEdge below).
+        self.apps = {"/Applications/Microsoft Edge.app"}
         url = "file:///tmp/herald%20page.html#herald"
         result, calls = self.open_with()
-        self.assertEqual(result, ("Microsoft Edge Dev", "debug"))
+        self.assertEqual(result, ("Microsoft Edge", "debug"))
         self.assertEqual(calls, [[
             "osascript",
             "-e", "on run argv",
@@ -2263,7 +2278,7 @@ class MacBrowser(unittest.TestCase):
             "-e", "activate",
             "-e", "end tell",
             "-e", "end run",
-            "Microsoft Edge Dev", url]])
+            "Microsoft Edge", url]])
         self.assertTrue(calls[0][-1].endswith("#herald"))
 
     def test_the_url_and_app_go_in_as_arguments_never_into_the_script(self):
@@ -2276,10 +2291,10 @@ class MacBrowser(unittest.TestCase):
         self.assertFalse(any(app in line or url in line for line in script))
 
     def test_a_failed_app_falls_back_to_the_default_browser(self):
-        self.apps = {"/Applications/Microsoft Edge Dev.app"}
-        result, calls = self.open_with(fail=("Microsoft Edge Dev",))
+        self.apps = {"/Applications/Microsoft Edge.app"}
+        result, calls = self.open_with(fail=("Microsoft Edge",))
         url = "file:///tmp/herald%20page.html#herald"
-        self.assertEqual(calls, [herald.mac_open_command("Microsoft Edge Dev", url), ["open", url]])
+        self.assertEqual(calls, [herald.mac_open_command("Microsoft Edge", url), ["open", url]])
         self.assertEqual(result[0], "open")
         # No browser installed: the system default, by plain `open`.
         self.apps = set()
@@ -2303,9 +2318,9 @@ class MacBrowser(unittest.TestCase):
                                          "-e", "end tell", "-e", "end run"])
         self.assertEqual(result[0], "open")
         # After the chosen app failed, too.
-        self.apps = {"/Applications/Microsoft Edge Dev.app"}
-        _, calls = self.open_with(fail=("Microsoft Edge Dev",))
-        self.assertEqual(calls, [herald.mac_open_command("Microsoft Edge Dev", url),
+        self.apps = {"/Applications/Microsoft Edge.app"}
+        _, calls = self.open_with(fail=("Microsoft Edge",))
+        self.assertEqual(calls, [herald.mac_open_command("Microsoft Edge", url),
                                  herald.mac_open_command("com.microsoft.edgemac.dev", url, by_id=True)])
         # The default refuses it: plain `open` is the last resort.
         self.apps = set()
@@ -2363,6 +2378,288 @@ class MacBrowser(unittest.TestCase):
         self.assertEqual(herald.extensions_page(), "brave://extensions")
         os.environ["HERALD_BROWSER"] = "Google Chrome"
         self.assertEqual(herald.extensions_page(), "chrome://extensions")
+
+
+class StubDebugEdge(BaseHTTPRequestHandler):
+    """The debug Edge Dev's port: answers only while server.up, records each
+    new tab (PUT /json/new) by the URL it was given, and each activate."""
+
+    def reply(self, body):
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if not self.server.up:
+            self.send_error(503)
+        elif self.path == "/json/version":
+            self.reply(b'{"Browser": "Edg/999.0.0.0"}')
+        elif self.path.startswith("/json/activate/"):
+            self.server.activated.append(self.path.rsplit("/", 1)[1])
+            self.reply(b"Target activated")
+        elif self.path.startswith("/json/new"):
+            # Current Chromium refuses a new tab by GET.
+            self.send_error(405)
+        else:
+            self.send_error(404)
+
+    def do_PUT(self):
+        if not self.server.up or not self.path.startswith("/json/new?"):
+            self.send_error(503)
+            return
+        # Decoded the way Chromium decodes it: the whole query, once.
+        self.server.opened.append(urllib.parse.unquote(self.path.split("?", 1)[1]))
+        self.reply(json.dumps({"id": "N%d" % len(self.server.opened), "type": "page"}).encode())
+
+    def log_message(self, *args):
+        pass
+
+
+class DebugEdge(unittest.TestCase):
+    """macOS with Edge Dev: only the debug profile. When the debug port does
+    not answer, edge-debug starts it first; the URL goes in through the port,
+    never by `open location`, so an everyday-profile Edge Dev is never started
+    or used. No real browser: the port is a stub, edge-debug and ps are faked."""
+
+    DEBUG_PROC = ("39780 /Applications/Microsoft Edge Dev.app/Contents/MacOS/Microsoft Edge Dev "
+                  "--user-data-dir=%s --remote-debugging-port=9222 --use-mock-keychain")
+    EVERYDAY_PROC = "501 /Applications/Microsoft Edge Dev.app/Contents/MacOS/Microsoft Edge Dev"
+    HELPER_PROC = ("777 /Applications/Microsoft Edge Dev.app/Contents/Frameworks/Microsoft Edge "
+                   "Framework.framework/Versions/A/Helpers/Microsoft Edge Dev Helper.app/Contents/"
+                   "MacOS/Microsoft Edge Dev Helper --type=renderer")
+    PAGE = "/tmp/herald page.html"
+    MARKED = "file:///tmp/herald%20page.html#herald"
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="herald-edge-")
+        self.server = HTTPServer(("127.0.0.1", 0), StubDebugEdge)
+        self.server.up, self.server.opened, self.server.activated = False, [], []
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.apps = {"/Applications/Microsoft Edge Dev.app", "/Applications/Microsoft Edge.app"}
+        self.calls, self.envs = [], []
+        self.edge_debug = "/fake/bin/edge-debug"
+        self.edge_debug_result = (0, "debug Edge up", "")
+        self.edge_debug_starts = True
+        self.ps = [self.DEBUG_PROC % herald.EDGE_DEBUG_PROFILE, self.HELPER_PROC]
+        self.saved = (herald.MAC, herald.CONFIG_FILE, herald.os.path.isdir,
+                      os.environ.get("HERALD_BROWSER"), herald.DEBUG_PORT, herald.shutil.which,
+                      herald.subprocess.run, herald.subprocess.Popen, herald.wait_for_tab,
+                      herald.extension_current, herald.start_debug_edge, herald.debug_new_tab)
+        isdir = os.path.isdir
+        herald.MAC = True
+        herald.CONFIG_FILE = os.path.join(self.dir, "config.json")
+        herald.os.path.isdir = lambda p: p in self.apps or (not p.endswith(".app") and isdir(p))
+        os.environ.pop("HERALD_BROWSER", None)
+        herald.DEBUG_PORT = str(self.server.server_address[1])
+        # No curl.exe (not WSL), no wslpath; edge-debug where the test says.
+        herald.shutil.which = lambda name: self.edge_debug if name == "edge-debug" else None
+        herald.subprocess.run = self.fake_run
+        herald.subprocess.Popen = lambda cmd, **kw: self.calls.append(cmd)
+        herald.wait_for_tab = lambda path: self.fail("the debug route needs no wait for the tab")
+        herald.extension_current = lambda: True
+        herald.start_debug_edge = REAL_DEBUG_EDGE["start_debug_edge"]
+        herald.debug_new_tab = REAL_DEBUG_EDGE["debug_new_tab"]
+
+    def tearDown(self):
+        (herald.MAC, herald.CONFIG_FILE, herald.os.path.isdir, browser, herald.DEBUG_PORT,
+         herald.shutil.which, herald.subprocess.run, herald.subprocess.Popen, herald.wait_for_tab,
+         herald.extension_current, herald.start_debug_edge, herald.debug_new_tab) = self.saved
+        if browser is None:
+            os.environ.pop("HERALD_BROWSER", None)
+        else:
+            os.environ["HERALD_BROWSER"] = browser
+        self.server.shutdown()
+        self.server.server_close()
+        shutil.rmtree(self.dir)
+
+    def fake_run(self, cmd, **kw):
+        """subprocess.run, faked: ps lists self.ps, edge-debug "starts" the
+        debug browser (the stub port comes up) and returns edge_debug_result.
+        Anything else is recorded and succeeds, so a stray osascript or
+        `open` shows in self.calls."""
+        self.calls.append(cmd)
+        if cmd[0] == "ps":
+            return subprocess.CompletedProcess(cmd, 0, stdout="\n".join(self.ps) + "\n", stderr="")
+        if cmd[0] == self.edge_debug:
+            self.envs.append(kw.get("env") or {})
+            # Edge must not be up yet when edge-debug runs: it is the one starting it.
+            self.assertFalse(self.server.up, "edge-debug ran with the port already up")
+            if isinstance(self.edge_debug_result, Exception):
+                raise self.edge_debug_result
+            code, out, err = self.edge_debug_result
+            if code == 0 and self.edge_debug_starts:
+                self.server.up = True
+            return subprocess.CompletedProcess(cmd, code, stdout=out, stderr=err)
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    def open_page(self):
+        """open_in_browser: (result, stdout, stderr), or (SystemExit, ...)."""
+        out, err = io.StringIO(), io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                result = herald.open_in_browser(self.PAGE)
+        except SystemExit as e:
+            result = e
+        return result, out.getvalue(), err.getvalue()
+
+    def ran(self, name):
+        return [c for c in self.calls if c[0] == name]
+
+    def assert_never_plain_edge_dev(self):
+        """No `open location`, no `open`, nothing that could start or reach an
+        everyday-profile Edge Dev, and nothing quit or signalled."""
+        self.assertEqual([c for c in self.calls if c[0] not in ("ps", self.edge_debug)], [])
+
+    def test_port_down_starts_edge_debug_before_the_tab_opens(self):
+        result, _, _ = self.open_page()
+        self.assertEqual(result, ("Microsoft Edge Dev (debug profile, port %s, started with "
+                                  "edge-debug)" % herald.DEBUG_PORT, "debug"))
+        self.assertEqual(len(self.ran(self.edge_debug)), 1)
+        # Through the port, the whole URL with its marker, and brought forward.
+        self.assertEqual(self.server.opened, [self.MARKED])
+        self.assertEqual(self.server.activated, ["N1"])
+        # edge-debug is told herald's port and profile.
+        self.assertEqual(self.envs[0]["EDGE_DEBUG_PORT"], herald.DEBUG_PORT)
+        self.assertEqual(self.envs[0]["EDGE_DEBUG_PROFILE"], herald.EDGE_DEBUG_PROFILE)
+        self.assert_never_plain_edge_dev()
+
+    def test_port_up_launches_nothing(self):
+        self.server.up = True
+        result, _, _ = self.open_page()
+        self.assertEqual(result, ("Microsoft Edge Dev (debug profile, port %s)" % herald.DEBUG_PORT,
+                                  "debug"))
+        self.assertEqual(self.ran(self.edge_debug), [])
+        self.assertEqual(self.server.opened, [self.MARKED])
+        self.assert_never_plain_edge_dev()
+
+    def test_edge_debug_failing_stops_with_its_reason_and_opens_nothing(self):
+        self.edge_debug_result = (1, "", "port 9222 is held by another browser, not the debug "
+                                         "profile; set EDGE_DEBUG_PORT\n")
+        failed, _, _ = self.open_page()
+        self.assertIsInstance(failed, SystemExit)
+        self.assertIn("/fake/bin/edge-debug failed (exit 1): port 9222 is held by another browser",
+                      str(failed))
+        self.assertIn("Not opened anywhere else", str(failed))
+        self.assertEqual(self.server.opened, [])
+        self.assert_never_plain_edge_dev()
+        # It cannot run, or runs past its time.
+        for broken, said in ((OSError("permission denied"), "could not run /fake/bin/edge-debug"),
+                             (subprocess.TimeoutExpired("edge-debug", 30), "did not finish within 30s")):
+            self.calls.clear()
+            self.edge_debug_result = broken
+            failed, _, _ = self.open_page()
+            self.assertIsInstance(failed, SystemExit)
+            self.assertIn(said, str(failed))
+            self.assert_never_plain_edge_dev()
+        # It says it worked, but the port never answers.
+        self.calls.clear()
+        self.edge_debug_result, self.edge_debug_starts = (0, "ok", ""), False
+        failed, _, _ = self.open_page()
+        self.assertIn("finished, but nothing answers on port %s" % herald.DEBUG_PORT, str(failed))
+        self.assertEqual(self.server.opened, [])
+        self.assert_never_plain_edge_dev()
+
+    def test_edge_debug_missing_stops_and_opens_nothing(self):
+        self.edge_debug = None  # not on PATH, and HOME is a scratch folder: no ~/.local/bin
+        failed, _, _ = self.open_page()
+        self.assertIsInstance(failed, SystemExit)
+        self.assertIn("edge-debug is not on PATH or in ~/.local/bin", str(failed))
+        self.assertEqual((self.ran("osascript"), self.ran("open"), self.server.opened), ([], [], []))
+        self.assertEqual([c[0] for c in self.calls], ["ps"])
+        # Found in ~/.local/bin when PATH lacks it.
+        local = os.path.join(os.path.expanduser("~/.local/bin"), "edge-debug")
+        os.makedirs(os.path.dirname(local), exist_ok=True)
+        with open(local, "w", encoding="utf-8") as fh:
+            fh.write("#!/bin/sh\n")
+        os.chmod(local, 0o755)
+        try:
+            self.assertEqual(herald.edge_debug_command(), local)
+        finally:
+            shutil.rmtree(os.path.expanduser("~/.local"))
+
+    def test_an_everyday_edge_dev_running_is_not_used_and_said(self):
+        self.ps.append(self.EVERYDAY_PROC)
+        for up in (True, False):
+            self.calls.clear()
+            self.server.up, self.server.opened = up, []
+            result, _, _ = self.open_page()
+            self.assertEqual(result[1], "debug")
+            self.assertIn("an everyday-profile Microsoft Edge Dev is running too (pid 501): left "
+                          "alone, nothing opened in it", result[0])
+            # Its own port, never the everyday app, and nothing quit.
+            self.assertEqual(self.server.opened, [self.MARKED])
+            self.assert_never_plain_edge_dev()
+            self.assertEqual(len(self.ran(self.edge_debug)), 0 if up else 1)
+
+    def test_everyday_edge_dev_reads_main_processes_off_the_debug_profile(self):
+        profile = herald.EDGE_DEBUG_PROFILE
+        self.ps = [self.DEBUG_PROC % profile, self.HELPER_PROC, self.EVERYDAY_PROC,
+                   # Another profile that only starts like the debug one.
+                   self.DEBUG_PROC.replace("39780", "602") % (profile + "-old"),
+                   "603 /Users/x/Applications/Microsoft Edge Dev.app/Contents/MacOS/Microsoft Edge Dev "
+                   "--profile-directory=Default",
+                   "604 /Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+                   "605 /usr/bin/grep Microsoft Edge Dev.app/Contents/MacOS/Microsoft Edge Dev"]
+        self.assertEqual(herald.everyday_edge_dev(), ["501", "602", "603"])
+        self.ps = [self.DEBUG_PROC % profile]
+        self.assertEqual(herald.everyday_edge_dev(), [])
+
+    def test_a_dev_server_goes_to_the_debug_edge_with_its_group_marker(self):
+        _, out, _ = quiet(herald.open_url, "http://localhost:5173/#/ledger", "Chamberlain")
+        marked = "http://localhost:5173/?herald-group=Chamberlain#/ledger"
+        self.assertEqual(self.server.opened, [marked])
+        self.assertEqual(out.splitlines()[0], marked)
+        self.assertTrue(out.splitlines()[1].startswith(
+            "herald: opened in Microsoft Edge Dev (debug profile, port %s, started with edge-debug), "
+            "tab group 'Chamberlain' requested" % herald.DEBUG_PORT), out)
+        self.assertIn("edge://extensions", out)
+        self.assert_never_plain_edge_dev()
+
+    def test_a_page_opened_this_way_is_recorded_as_in_the_debug_browser(self):
+        notes = os.path.join(self.dir, "plan.md")
+        with open(notes, "w", encoding="utf-8") as fh:
+            fh.write("# Plan\n\n## 2026-12-29 Start\n\nx\n")
+        page = os.path.join(self.dir, "plan.html")
+        saved = herald.prune, sys.argv
+        herald.prune = lambda: None
+        sys.argv = ["herald.py", notes, "--out", page, "--force-open"]
+        try:
+            _, out, _ = quiet(herald.main)
+        finally:
+            herald.prune, sys.argv = saved
+        self.assertEqual(self.server.opened, [herald.file_url(page) + "#herald"])
+        self.assertIn("herald: opened in Microsoft Edge Dev (debug profile", out)
+        state = herald.read_state(os.path.join(self.dir, ".herald", "plan.state.json"))
+        self.assertEqual(state["profile"], "debug")
+
+    def test_the_override_and_other_browsers_are_unchanged(self):
+        # HERALD_BROWSER, even naming Edge Dev, and plain Edge: `open location`.
+        self.server.up = True
+        for env, apps, app in (("Microsoft Edge Dev", self.apps, "Microsoft Edge Dev"),
+                               (None, {"/Applications/Microsoft Edge.app"}, "Microsoft Edge")):
+            self.calls.clear()
+            if env:
+                os.environ["HERALD_BROWSER"] = env
+            else:
+                os.environ.pop("HERALD_BROWSER", None)
+            self.apps = apps
+            herald.wait_for_tab = lambda path: True
+            result, _, _ = self.open_page()
+            self.assertEqual(result, (app, "debug"))
+            self.assertEqual(self.calls, [herald.mac_open_command(app, self.MARKED)])
+            self.assertEqual(self.server.opened, [])
+        # Off macOS nothing of this runs.
+        os.environ.pop("HERALD_BROWSER", None)
+        self.apps = {"/Applications/Microsoft Edge Dev.app"}
+        herald.MAC = False
+        self.assertFalse(herald.uses_debug_edge(*herald.resolve_browser()))
+
+    def test_which_browser_says_the_debug_profile(self):
+        _, out, _ = quiet(herald.which_browser)
+        self.assertIn("browser: Microsoft Edge Dev", out)
+        self.assertIn("profile: the debug profile only (%s), started with /fake/bin/edge-debug"
+                      % herald.EDGE_DEBUG_PROFILE, out)
 
 
 class WslBrowser(unittest.TestCase):
@@ -2635,12 +2932,12 @@ class DevServerOpen(unittest.TestCase):
         return out, err
 
     def test_it_opens_in_the_herald_browser_with_the_marker(self):
-        self.apps = {"/Applications/Microsoft Edge Dev.app", "/Applications/Microsoft Edge.app"}
+        self.apps = {"/Applications/Microsoft Edge.app"}
         out, _ = self.open()
-        self.assertEqual(self.calls, [herald.mac_open_command("Microsoft Edge Dev", self.MARKED)])
+        self.assertEqual(self.calls, [herald.mac_open_command("Microsoft Edge", self.MARKED)])
         self.assertEqual(out.splitlines(), [
             self.MARKED,
-            "herald: opened in Microsoft Edge Dev, tab group 'Chamberlain' requested (a current "
+            "herald: opened in Microsoft Edge, tab group 'Chamberlain' requested (a current "
             "copy of the extension installed, loaded copy unconfirmed: if not reloaded since "
             "installing, press its reload icon on edge://extensions)"])
 
@@ -2658,7 +2955,7 @@ class DevServerOpen(unittest.TestCase):
             manifest["version"] = "1.10.0"
             with open(path, "w", encoding="utf-8") as fh:
                 json.dump(manifest, fh)
-            self.apps = {"/Applications/Microsoft Edge Dev.app"}
+            self.apps = {"/Applications/Microsoft Edge.app"}
             out, _ = self.open()
             ours = "%d.%d.%d" % herald.extension_version(herald.EXTENSION_DIR)[:3]
             self.assertNotEqual(ours, "1.10.0")
@@ -2674,7 +2971,7 @@ class DevServerOpen(unittest.TestCase):
         # --install-extension put this version on disk, but nothing here can
         # tell whether the browser reloaded it: one line, the group requested,
         # the reload step on the browser's own extensions page.
-        self.apps = {"/Applications/Microsoft Edge Dev.app"}
+        self.apps = {"/Applications/Microsoft Edge.app"}
         for browser, page in (("Microsoft Edge Dev", "edge://extensions"),
                               ("Google Chrome", "chrome://extensions"),
                               ("Brave Browser", "brave://extensions")):
@@ -2689,7 +2986,7 @@ class DevServerOpen(unittest.TestCase):
             self.assertNotIn("tab group 'Chamberlain'\n", out)
 
     def test_the_same_browser_choice_as_pages(self):
-        self.apps = {"/Applications/Microsoft Edge Dev.app"}
+        self.apps = {"/Applications/Microsoft Edge.app"}
         with open(herald.CONFIG_FILE, "w", encoding="utf-8") as fh:
             fh.write('{"browser": "Firefox"}')
         self.open()
@@ -2699,12 +2996,12 @@ class DevServerOpen(unittest.TestCase):
 
     def test_never_the_system_default(self):
         # The chosen app fails: no plain `open` after it.
-        self.apps = {"/Applications/Microsoft Edge Dev.app"}
-        self.fail_apps = ("Microsoft Edge Dev",)
+        self.apps = {"/Applications/Microsoft Edge.app"}
+        self.fail_apps = ("Microsoft Edge",)
         failed, _ = self.open()
         self.assertIsInstance(failed, SystemExit)
         self.assertIn("never the system default", str(failed))
-        self.assertEqual(self.calls, [herald.mac_open_command("Microsoft Edge Dev", self.MARKED)])
+        self.assertEqual(self.calls, [herald.mac_open_command("Microsoft Edge", self.MARKED)])
         # No herald browser at all: nothing runs.
         self.calls.clear()
         self.apps = set()
@@ -2731,7 +3028,7 @@ class DevServerOpen(unittest.TestCase):
         self.assertEqual(self.calls, [])
 
     def test_without_the_extension_one_line_says_how_to_install_it(self):
-        self.apps = {"/Applications/Microsoft Edge Dev.app"}
+        self.apps = {"/Applications/Microsoft Edge.app"}
         self.current = False
         out, _ = self.open()
         hint = [line for line in out.splitlines() if "extension" in line]
@@ -2745,10 +3042,10 @@ class DevServerOpen(unittest.TestCase):
         self.assertIn("%d.%d.%d or newer" % herald.extension_version(herald.EXTENSION_DIR)[:3], hint[0])
         # The group is not claimed when it cannot be confirmed.
         self.assertNotIn("tab group 'Chamberlain'", out)
-        self.assertIn("herald: opened in Microsoft Edge Dev; grouping into 'Chamberlain' not confirmed",
+        self.assertIn("herald: opened in Microsoft Edge; grouping into 'Chamberlain' not confirmed",
                       out.splitlines())
         # The tab still opens, marked, in the herald browser.
-        self.assertEqual(self.calls, [herald.mac_open_command("Microsoft Edge Dev", self.MARKED)])
+        self.assertEqual(self.calls, [herald.mac_open_command("Microsoft Edge", self.MARKED)])
         # Another herald browser: its own extensions page, never Edge's.
         for browser, page in (("Google Chrome", "chrome://extensions"),
                               ("Brave Browser", "brave://extensions")):
@@ -2762,19 +3059,19 @@ class DevServerOpen(unittest.TestCase):
         # No group asked for: no marker and no hint.
         self.calls.clear()
         out, _ = self.open(group=None)
-        self.assertEqual(self.calls, [herald.mac_open_command("Microsoft Edge Dev", self.URL)])
+        self.assertEqual(self.calls, [herald.mac_open_command("Microsoft Edge", self.URL)])
         self.assertNotIn("extension", out)
-        self.assertEqual(out.splitlines(), [self.URL, "herald: opened in Microsoft Edge Dev"])
+        self.assertEqual(out.splitlines(), [self.URL, "herald: opened in Microsoft Edge"])
 
     def test_a_web_url_opens_ungrouped_and_unmarked(self):
-        self.apps = {"/Applications/Microsoft Edge Dev.app"}
+        self.apps = {"/Applications/Microsoft Edge.app"}
         out, err = self.open("https://example.com/#/ledger")
-        self.assertEqual(self.calls, [herald.mac_open_command("Microsoft Edge Dev", "https://example.com/#/ledger")])
+        self.assertEqual(self.calls, [herald.mac_open_command("Microsoft Edge", "https://example.com/#/ledger")])
         self.assertIn("not a local dev server", err)
         self.assertNotIn("tab group", out)
 
     def test_bad_input_is_refused_before_anything_opens(self):
-        self.apps = {"/Applications/Microsoft Edge Dev.app"}
+        self.apps = {"/Applications/Microsoft Edge.app"}
         for url, group, said in (("file:///tmp/x.html", "X", "http(s) URL"),
                                  ("localhost:5173", "X", "http(s) URL"),
                                  (self.URL, "  ", "needs a name"),

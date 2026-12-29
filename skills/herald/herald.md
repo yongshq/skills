@@ -245,6 +245,22 @@ resort, and it loses the marker. Override the app with the `HERALD_BROWSER`
 environment variable, or `{"browser": "<app>"}` in
 `~/.herald/config.json` (the variable wins).
 
+`Microsoft Edge Dev` is the user's development browser, and herald uses it on
+its debug profile only, never its everyday one (unless `HERALD_BROWSER` names
+an app, which keeps the plain `open location` above). `open location` cannot
+pick a profile: with no Edge Dev running it would start the everyday one,
+where agents cannot see the tab. So when the debug port does not answer,
+herald first runs the user's launcher `edge-debug` (on `PATH`, else
+`~/.local/bin`), which starts Edge Dev on `~/.edge-debug-profile`
+(`EDGE_DEBUG_PROFILE`) with the port open and waits for it. The page then goes
+in through that port as a new tab (`PUT /json/new`), its `#herald` or
+`?herald-group=` marker intact, so the extension still groups it. An
+everyday-profile Edge Dev that is already running is never quit and never
+opened into; the `opened in` line names it as left alone. If `edge-debug` is
+missing or fails, or the port refuses the tab, herald stops with the reason
+and opens nothing: never a plain Edge Dev launch, never another browser. Say
+that reason to the user; do not work around it with a bare `open`.
+
 On WSL the page opens in Windows Chrome, into the debug profile
 (`HERALD_PROFILE_DIR`, else `%USERPROFILE%\ChromeDebug`) when the debug Chrome
 is listening on its port, so agents can see it. On plain Linux, Chrome or

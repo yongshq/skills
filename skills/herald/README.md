@@ -39,7 +39,8 @@ Environment:
 |----------|---------|---------|
 | `HERALD_HOME` | `~/.herald` | Where pages (`pages/`), `config.json` and the extension copy live. |
 | `HERALD_BROWSER` | see below | macOS: the app to open pages with (an AppleScript `open location`). Elsewhere: a browser command. |
-| `HERALD_DEBUG_PORT` | `9222` on macOS, `9223` under WSL | DevTools port of the debug browser, asked for its tabs before opening. |
+| `HERALD_DEBUG_PORT` | `9222` on macOS, `9223` under WSL | DevTools port of the debug browser, asked for its tabs before opening; on macOS with Edge Dev, also the port `edge-debug` is told to open and the one every page goes in through. |
+| `EDGE_DEBUG_PROFILE` | `~/.edge-debug-profile` | macOS with Edge Dev: the debug profile folder, the only one herald uses. |
 | `HERALD_PROFILE_DIR` | `%USERPROFILE%\ChromeDebug` | WSL only: the debug Chrome's profile folder. |
 | `HERALD_TICKET_URL` | unset | Browse URL a ticket key in a page title is appended to, e.g. `https://example.atlassian.net/browse/`. Unset: no link. |
 
@@ -62,7 +63,24 @@ app fails (or none is installed), the page opens in the system default, told
 by bundle id the same way (`tell application id "<id>" to open location`,
 the id read from LaunchServices' https handler) so `#herald` survives; plain
 `open <url>` is the last resort, when no default is recorded or it refuses,
-and then a file URL loses its marker and the tab opens ungrouped. Under WSL, pages open in Windows Chrome, in the debug profile when the
+and then a file URL loses its marker and the tab opens ungrouped.
+
+`Microsoft Edge Dev` (picked by step 2 or 3, not by `HERALD_BROWSER`) is the
+exception: it is used on its debug profile only, never its everyday one, and
+never by `open location`, which cannot pick a profile. When nothing answers on
+the debug port, herald first runs the user's `edge-debug` launcher (on `PATH`,
+else `~/.local/bin/edge-debug`), which starts Edge Dev on
+`EDGE_DEBUG_PROFILE` (default `~/.edge-debug-profile`) with the DevTools port
+open and waits for it; herald passes it `EDGE_DEBUG_PORT` set to its own port.
+The URL then goes in through that port as a new tab (`PUT
+/json/new?<url>`, the URL percent-encoded whole, so `#herald` and
+`?herald-group=` arrive intact and the extension groups the tab), and the tab
+is brought forward. An everyday-profile Edge Dev that is running is left alone
+(never quit, never opened into) and the `opened in` line says so. If
+`edge-debug` is missing or fails, or the port refuses the tab, herald stops
+with the reason: no plain Edge Dev launch and no other browser.
+
+Under WSL, pages open in Windows Chrome, in the debug profile when the
 debug Chrome is listening. `--which-browser` prints the choice and why, and
 whether the debug port answers.
 

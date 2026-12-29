@@ -2895,9 +2895,11 @@ def prune():
 # DevTools HTTP endpoint (/json/list) and brought forward instead of opened
 # again, and when that endpoint cannot be reached the state file is trusted.
 #
-# macOS: `open -a "Microsoft Edge Dev"` (else Microsoft Edge, else the system
-# default), with Edge Dev's debug port on 9222. The system default browser is
-# never changed: the app is named on every open.
+# macOS: Microsoft Edge Dev on its debug profile only, started with the
+# user's `edge-debug` launcher when its debug port (9222) does not answer, and
+# handed each URL through that port, never by AppleScript. Else Microsoft Edge,
+# else the system default. The system default browser is never changed: the
+# app is named on every open.
 #
 # WSL: Windows Chrome, as chrome.exe, into the debug profile when the debug
 # Chrome is listening on its port (9223), so agents can see the page.
@@ -3067,7 +3069,7 @@ def _decoded(body):
         return body
 
 
-def devtools(path, ok=lambda value: value is not None):
+def devtools(path, ok=lambda value: value is not None, timeout=0.5):
     """GET a DevTools HTTP endpoint on the debug port: its JSON (or its text
     when it is not JSON) when `ok` accepts it, else None. Direct first; on
     WSL, failing that, through Windows' own curl.exe, since the port listens
@@ -3077,7 +3079,7 @@ def devtools(path, ok=lambda value: value is not None):
     try:
         # Exception, not OSError: a non-HTTP listener on the port raises
         # http.client errors that are not OSError subclasses.
-        with direct.open(url, timeout=0.5) as resp:
+        with direct.open(url, timeout=timeout) as resp:
             value = _decoded(resp.read().decode("utf-8"))
         if ok(value):
             return value
@@ -3212,6 +3214,140 @@ def default_browser_id():
     return None
 
 
+# macOS, Edge Dev: the debug profile and nothing else. Edge Dev is the
+# user's development browser, kept for its debug profile (EDGE_DEBUG_PROFILE,
+# else ~/.edge-debug-profile, the one `edge-debug` opens with the DevTools port
+# on). An `open location` to the app cannot pick a profile: with no Edge Dev
+# running, macOS starts it on its everyday profile, where agents cannot see
+# the tab; with both running, the URL can land in either. So when the debug
+# port does not answer, `edge-debug` starts the debug instance (and waits for
+# its port), and the URL then goes in through that port as a new tab
+# (PUT /json/new), which only the debug instance can answer. The URL is
+# percent-encoded whole, so its #herald or ?herald-group= marker arrives intact
+# and the extension groups the tab as it would any other. An everyday-profile
+# Edge Dev that is running is never quit and never opened into, and the open
+# line says it is there. If edge-debug is missing or fails, or the port refuses
+# the tab, herald stops with the reason: no plain Edge Dev launch, no other
+# browser. HERALD_BROWSER naming any app, including Edge Dev, skips all this.
+EDGE_DEV = "Microsoft Edge Dev"
+EDGE_DEBUG = "edge-debug"
+EDGE_DEBUG_PROFILE = (os.environ.get("EDGE_DEBUG_PROFILE")
+                      or os.path.expanduser("~/.edge-debug-profile"))
+
+
+class DebugEdgeError(Exception):
+    """The debug Edge Dev could not be started or reached; the message says why."""
+
+
+def uses_debug_edge(browser, why):
+    """Whether this open goes to the debug Edge Dev: Edge Dev on macOS, not
+    named by HERALD_BROWSER."""
+    return MAC and browser == EDGE_DEV and why != "HERALD_BROWSER"
+
+
+def edge_debug_command():
+    """The edge-debug launcher: on PATH, else in ~/.local/bin (a shell that
+    never read the user's profile may not have it on PATH). None when neither."""
+    found = shutil.which(EDGE_DEBUG)
+    if found:
+        return found
+    local = os.path.join(os.path.expanduser("~/.local/bin"), EDGE_DEBUG)
+    return local if os.path.isfile(local) and os.access(local, os.X_OK) else None
+
+
+def debug_port_up():
+    """Whether a browser answers on the debug port. A browser busy opening
+    tabs can take over half a second to answer, so it gets a few; a port
+    nothing listens on refuses at once, so that costs nothing."""
+    return devtools("/json/version", lambda value: isinstance(value, dict),
+                    timeout=3) is not None
+
+
+def everyday_edge_dev():
+    """The pids of running Edge Dev browsers not on the debug profile: main
+    processes only (helpers carry --type=), matched on whole arguments, so
+    ~/.edge-debug-profile-old is not the debug profile."""
+    try:
+        out = subprocess.run(["ps", "-axo", "pid=,args="], stdin=subprocess.DEVNULL,
+                             capture_output=True, text=True, timeout=5, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    exe = "/%s.app/Contents/MacOS/%s" % (EDGE_DEV, EDGE_DEV)
+    debug = " --user-data-dir=%s " % EDGE_DEBUG_PROFILE.rstrip("/")
+    pids = []
+    for line in out.splitlines():
+        pid, _, args = line.strip().partition(" ")
+        args = " %s " % args.strip()
+        if not args.split(" --", 1)[0].rstrip().endswith(exe) or " --type=" in args:
+            continue
+        if debug not in args:
+            pids.append(pid)
+    return pids
+
+
+def start_debug_edge():
+    """Run edge-debug so the debug Edge Dev listens on DEBUG_PORT, or raise
+    DebugEdgeError saying why it did not."""
+    cmd = edge_debug_command()
+    if cmd is None:
+        raise DebugEdgeError("%s is not on PATH or in ~/.local/bin" % EDGE_DEBUG)
+    # The same port and profile herald looks for, whatever its own defaults.
+    env = dict(os.environ, EDGE_DEBUG_PORT=DEBUG_PORT, EDGE_DEBUG_PROFILE=EDGE_DEBUG_PROFILE)
+    try:
+        res = subprocess.run([cmd], env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                             text=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        raise DebugEdgeError("%s did not finish within 30s" % cmd)
+    except OSError as e:
+        raise DebugEdgeError("could not run %s: %s" % (cmd, e))
+    if res.returncode != 0:
+        said = (res.stderr or res.stdout or "").strip().splitlines()
+        raise DebugEdgeError("%s failed (exit %d): %s"
+                             % (cmd, res.returncode, said[-1] if said else "no output"))
+    if not debug_port_up():
+        raise DebugEdgeError("%s finished, but nothing answers on port %s" % (cmd, DEBUG_PORT))
+
+
+def debug_new_tab(url):
+    """Open url as a new tab in the browser on the debug port: its target
+    (a dict, maybe empty), or DebugEdgeError."""
+    endpoint = "http://127.0.0.1:%s/json/new?%s" % (DEBUG_PORT, urllib.parse.quote(url, safe=""))
+    direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        # PUT: current Chromium refuses /json/new by GET.
+        with direct.open(urllib.request.Request(endpoint, method="PUT"), timeout=5) as resp:
+            tab = _decoded(resp.read().decode("utf-8"))
+    except Exception as e:
+        raise DebugEdgeError("the debug browser on port %s did not open the tab (%s)"
+                             % (DEBUG_PORT, e))
+    return tab if isinstance(tab, dict) else {}
+
+
+def open_in_debug_edge(url):
+    """Open url in the debug Edge Dev, starting it with edge-debug when its
+    port does not answer. Returns (opener, "debug"); exits with the reason
+    when it cannot, never opening the URL anywhere else."""
+    everyday = everyday_edge_dev()
+    started = False
+    try:
+        if not debug_port_up():
+            start_debug_edge()
+            started = True
+        tab = debug_new_tab(url)
+    except DebugEdgeError as e:
+        sys.exit("herald: could not open %s in %s's debug profile: %s. Not opened anywhere "
+                 "else: never Edge Dev's everyday profile, never another browser."
+                 % (url, EDGE_DEV, e))
+    activate(tab)
+    said = "debug profile, port %s" % DEBUG_PORT
+    if started:
+        said += ", started with %s" % EDGE_DEBUG
+    if everyday:
+        said += ("; an everyday-profile %s is running too (pid %s): left alone, nothing "
+                 "opened in it" % (EDGE_DEV, ", ".join(everyday)))
+    return "%s (%s)" % (EDGE_DEV, said), "debug"
+
+
 def launch(url, target, seen, default=True):
     """Open url in the herald browser: the one resolve_browser picks.
 
@@ -3221,9 +3357,11 @@ def launch(url, target, seen, default=True):
     opener instead. Returns (opener, profile) as open_in_browser does.
     """
     quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
-    browser, _ = resolve_browser()
+    browser, why = resolve_browser()
 
     if MAC:
+        if uses_debug_edge(browser, why):
+            return open_in_debug_edge(url)
         if browser:
             try:
                 subprocess.run(mac_open_command(browser, url), check=True, timeout=15, **quiet)
@@ -3454,6 +3592,10 @@ def which_browser():
     if browser is None and not MAC:
         browser = find_chrome()
     print("browser: %s (%s)" % (browser or "the system default", why))
+    if uses_debug_edge(browser, why):
+        print("profile: the debug profile only (%s), started with %s when the debug port "
+              "does not answer" % (EDGE_DEBUG_PROFILE, edge_debug_command() or
+                                   "%s, which is not installed" % EDGE_DEBUG))
     reachable = debug_targets() is not None
     print("debug port: %s, %s" % (DEBUG_PORT, "answering" if reachable else "not answering"))
 
