@@ -2386,6 +2386,37 @@ class MacBrowser(unittest.TestCase):
         self.assertEqual(opened, ("wslview", "default"))
         self.assertEqual(refused, (None, None))
         self.assertEqual(calls, [["wslview", page]])
+        # No wslview: never xdg-open (it can start the skipped Linux
+        # browser), but Windows' own default browser through cmd.exe, given
+        # the page's Windows path; with no cmd.exe, nothing, and the fix.
+        win = "\\\\wsl.localhost\\Ubuntu\\tmp\\2026-12-30-abc-1077.html"
+
+        def run(cmd, **kw):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, stdout=win + "\n")
+        for found, expected in (
+                ({"xdg-open", "open", "wslpath", "cmd.exe"},
+                 [["wslpath", "-w", page], ["cmd.exe", "/c", "start", "", win]]),
+                ({"xdg-open", "open", "wslpath"}, [])):
+            calls = []
+            saved = herald.subprocess.Popen, herald.subprocess.run, herald.shutil.which
+            herald.subprocess.Popen = lambda cmd, **kw: calls.append(cmd)
+            herald.subprocess.run = run
+            herald.shutil.which = lambda name: name if name in found else None
+            try:
+                with contextlib.redirect_stderr(io.StringIO()) as said:
+                    opened = herald.launch(page, page, lambda: False, route=route)
+            finally:
+                herald.subprocess.Popen, herald.subprocess.run, herald.shutil.which = saved
+            self.assertEqual(calls, expected)
+            if expected:
+                self.assertEqual(opened, ("the Windows default browser (cmd.exe /c start)",
+                                          "default"))
+            else:
+                self.assertEqual(opened, (None, None))
+                for part in ("opened nothing", "Install wslu", "reeve-browser choose",
+                             "Windows .exe"):
+                    self.assertIn(part, said.getvalue())
         # config.json "firefox" is not a Windows browser either: not used,
         # and the warning says so.
         self.config('{"browser": "firefox"}')

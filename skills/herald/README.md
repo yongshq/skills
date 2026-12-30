@@ -105,8 +105,10 @@ household's browser pick is used as the browser command. Under WSL only a
 Windows `.exe` pick is followed: a Linux-side pick is warned about and
 skipped, and herald then opens no Linux browser at all. Pages keep opening
 in Windows, in a config.json `.exe` or Windows Chrome; with neither,
-`--open` and render use the default handler (`wslview`, else `xdg-open`)
-and `--open-url` opens nothing. A Windows browser other than `chrome.exe`
+`--open` and render use `wslview`, else the Windows default browser
+(`cmd.exe /c start`), else open nothing and print how to fix it (install
+wslu, or pick a Windows `.exe`), never `xdg-open`; `--open-url` opens
+nothing. A Windows browser other than `chrome.exe`
 (a pick, config.json or HERALD_BROWSER) opens without the debug profile, so
 agents watching the debug port do not see it. `--which-browser` prints the
 choice and why, and whether the debug port answers.

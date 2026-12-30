@@ -3037,8 +3037,9 @@ def resolve_browser():
                  "%s%s" % (picked, windows, unused))
         else:
             warn("reeve's pick is a Linux browser (%s) and no Windows browser was found%s: "
-                 "--open and render fall back to the default handler (wslview, else xdg-open), "
-                 "never a Linux browser command; --open-url opens nothing" % (picked, unused))
+                 "--open and render use wslview, else the Windows default browser "
+                 "(cmd.exe /c start), else open nothing, never a Linux browser; --open-url "
+                 "opens nothing" % (picked, unused))
         picked = None
     if picked:
         if configured and not same_browser(configured, picked):
@@ -3559,6 +3560,8 @@ def launch(url, target, seen, default=True, route=None):
             pass
     if not default:
         return None, None
+    if why.endswith("skipped on WSL"):
+        return open_through_windows(target, quiet)
 
     # No Chrome: fall back to the default handler, which will land as a tab.
     for cmd in ("wslview", "xdg-open", "open"):
@@ -3570,6 +3573,45 @@ def launch(url, target, seen, default=True, route=None):
                 return cmd, "default"
             except subprocess.CalledProcessError:
                 continue
+    return None, None
+
+
+def open_through_windows(target, quiet):
+    """Open target (a page path) after a Linux pick was skipped on WSL and no
+    Windows browser could run: wslview, else Windows' own default browser by
+    `cmd.exe /c start` given the page's Windows path, else nothing, saying how
+    to fix it. Never xdg-open or open: under WSL either can start the skipped
+    Linux browser. Both openers are handed a path, so the tab has no #herald
+    marker and the extension leaves it ungrouped. cmd.exe, not explorer.exe:
+    explorer.exe exits 1 even when it opened the page, so its failure cannot
+    be told, and both live in the Windows folder, so where cmd.exe is missing
+    explorer.exe is too."""
+    if shutil.which("wslview"):
+        try:
+            subprocess.run(["wslview", target], check=True, **quiet)
+            print("herald: no Windows browser found, opened with wslview (likely a tab)",
+                  file=sys.stderr)
+            return "wslview", "default"
+        except (OSError, subprocess.CalledProcessError):
+            pass
+    if shutil.which("cmd.exe") and shutil.which("wslpath"):
+        try:
+            win = subprocess.run(["wslpath", "-w", target], check=True,
+                                 capture_output=True, text=True).stdout.strip()
+            if win:
+                # cwd on the Windows side, or cmd.exe warns about a UNC
+                # working directory; "" is start's window title.
+                subprocess.run(["cmd.exe", "/c", "start", "", win], cwd="/mnt/c",
+                               stdin=subprocess.DEVNULL, check=True, timeout=15, **quiet)
+                print("herald: no Windows browser found, opened with the Windows default "
+                      "browser (cmd.exe /c start)", file=sys.stderr)
+                return "the Windows default browser (cmd.exe /c start)", "default"
+        except (OSError, subprocess.SubprocessError):
+            pass
+    warn("opened nothing: reeve's pick is a Linux browser, skipped on WSL, no Windows browser "
+         "was found, and neither wslview nor cmd.exe could open the page. Install wslu (for "
+         "wslview), or pick a Windows browser with `reeve-browser choose \"<path to a Windows "
+         ".exe, e.g. /mnt/c/Program Files/Google/Chrome/Application/chrome.exe>\"`")
     return None, None
 
 
