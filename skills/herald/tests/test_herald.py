@@ -2391,8 +2391,11 @@ class MacBrowser(unittest.TestCase):
         # the page's Windows path; with no cmd.exe, nothing, and the fix.
         win = "\\\\wsl.localhost\\Ubuntu\\tmp\\2026-12-30-abc-1077.html"
 
+        kws = []
+
         def run(cmd, **kw):
             calls.append(cmd)
+            kws.append((cmd, kw))
             return subprocess.CompletedProcess(cmd, 0, stdout=win + "\n")
         for found, expected in (
                 ({"xdg-open", "open", "wslpath", "cmd.exe"},
@@ -2410,12 +2413,48 @@ class MacBrowser(unittest.TestCase):
                 herald.subprocess.Popen, herald.subprocess.run, herald.shutil.which = saved
             self.assertEqual(calls, expected)
             if expected:
+                (_, kw), = [k for k in kws if k[0][0] == "cmd.exe"]
+                self.assertEqual(kw.get("cwd"), "/mnt/c")
+                self.assertEqual(kw.get("timeout"), 15)
+                self.assertEqual(kw.get("stdin"), subprocess.DEVNULL)
                 self.assertEqual(opened, ("the Windows default browser (cmd.exe /c start)",
                                           "default"))
             else:
                 self.assertEqual(opened, (None, None))
                 for part in ("opened nothing", "Install wslu", "reeve-browser choose",
                              "Windows .exe"):
+                    self.assertIn(part, said.getvalue())
+        # A failing opener: wslview exiting 1 falls on to cmd.exe; cmd.exe
+        # exiting 1 opens nothing and prints the fix.
+        def failing(bad):
+            def run_bad(cmd, **kw):
+                calls.append(cmd)
+                if cmd[0] in bad:
+                    raise subprocess.CalledProcessError(1, cmd)
+                return subprocess.CompletedProcess(cmd, 0, stdout=win + "\n")
+            return run_bad
+        for found, bad, expected, want in (
+                ({"wslview", "wslpath", "cmd.exe"}, {"wslview"},
+                 [["wslview", page], ["wslpath", "-w", page],
+                  ["cmd.exe", "/c", "start", "", win]],
+                 ("the Windows default browser (cmd.exe /c start)", "default")),
+                ({"wslpath", "cmd.exe"}, {"cmd.exe"},
+                 [["wslpath", "-w", page], ["cmd.exe", "/c", "start", "", win]],
+                 (None, None))):
+            calls = []
+            saved = herald.subprocess.Popen, herald.subprocess.run, herald.shutil.which
+            herald.subprocess.Popen = lambda cmd, **kw: calls.append(cmd)
+            herald.subprocess.run = failing(bad)
+            herald.shutil.which = lambda name: name if name in found else None
+            try:
+                with contextlib.redirect_stderr(io.StringIO()) as said:
+                    opened = herald.launch(page, page, lambda: False, route=route)
+            finally:
+                herald.subprocess.Popen, herald.subprocess.run, herald.shutil.which = saved
+            self.assertEqual(calls, expected)
+            self.assertEqual(opened, want)
+            if want[0] is None:
+                for part in ("opened nothing", "Install wslu", "Windows .exe"):
                     self.assertIn(part, said.getvalue())
         # config.json "firefox" is not a Windows browser either: not used,
         # and the warning says so.
