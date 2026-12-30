@@ -2430,15 +2430,29 @@ class MacBrowser(unittest.TestCase):
             def run_bad(cmd, **kw):
                 calls.append(cmd)
                 if cmd[0] in bad:
-                    raise subprocess.CalledProcessError(1, cmd)
+                    how = bad[cmd[0]]
+                    if how == "exit1":
+                        # a real run: exit 1 only raises under check=True
+                        if kw.get("check"):
+                            raise subprocess.CalledProcessError(1, cmd)
+                        return subprocess.CompletedProcess(cmd, 1, stdout="")
+                    if how == "missing":
+                        raise FileNotFoundError(cmd[0])
+                    raise subprocess.TimeoutExpired(cmd, kw.get("timeout"))
                 return subprocess.CompletedProcess(cmd, 0, stdout=win + "\n")
             return run_bad
         for found, bad, expected, want in (
-                ({"wslview", "wslpath", "cmd.exe"}, {"wslview"},
+                ({"wslview", "wslpath", "cmd.exe"}, {"wslview": "exit1"},
                  [["wslview", page], ["wslpath", "-w", page],
                   ["cmd.exe", "/c", "start", "", win]],
                  ("the Windows default browser (cmd.exe /c start)", "default")),
-                ({"wslpath", "cmd.exe"}, {"cmd.exe"},
+                ({"wslpath", "cmd.exe"}, {"cmd.exe": "exit1"},
+                 [["wslpath", "-w", page], ["cmd.exe", "/c", "start", "", win]],
+                 (None, None)),
+                ({"wslpath", "cmd.exe"}, {"cmd.exe": "missing"},
+                 [["wslpath", "-w", page], ["cmd.exe", "/c", "start", "", win]],
+                 (None, None)),
+                ({"wslpath", "cmd.exe"}, {"cmd.exe": "timeout"},
                  [["wslpath", "-w", page], ["cmd.exe", "/c", "start", "", win]],
                  (None, None))):
             calls = []

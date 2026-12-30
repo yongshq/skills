@@ -283,8 +283,8 @@ pick is skipped, herald opens no Linux browser: only a config.json `.exe` or
 Windows Chrome, else `--open` uses `wslview`, else the Windows default
 browser (`cmd.exe /c start`), else opens nothing and prints how to fix it,
 never `xdg-open`; `--open-url` opens nothing. The `wslview` and `cmd.exe`
-openers get a bare path, so the tab has no `#herald` and is not grouped. On plain Linux, Chrome or
-Chromium, else `xdg-open`.
+openers get a bare path, so the tab has no `#herald` and is not grouped. On
+plain Linux, Chrome or Chromium, else `xdg-open`.
 
 Before opening, `--open` asks the debug browser for its tabs through its
 DevTools HTTP endpoint, `http://127.0.0.1:<port>/json/list` (port
