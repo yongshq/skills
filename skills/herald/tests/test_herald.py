@@ -4203,5 +4203,37 @@ Nothing new from the supplier.
         self.assertEqual(probe, {"label": "Press Ctrl+C", "selected": self.SQL})
 
 
+class GraphFooter(unittest.TestCase):
+    BLOCK = {"type": "graph", "label": "G", "groups": True, "nodes": [
+        {"id": "a", "title": "A", "group": "You"}, {"id": "b", "title": "B", "group": "Brain"}],
+        "edges": [{"from": "a", "to": "b"}]}
+
+    def render(self, block):
+        page, _ = herald.build({"title": "T", "blocks": [block]})[:2]
+        return page
+
+    def test_hint_sits_inside_the_view_stage_not_over_the_legend(self):
+        page = self.render(self.BLOCK)
+        self.assertIn("gchip", page)
+        stage = re.search(r'<div class="graph-stage">(.*?)<div class="graph-tools">', page, re.S)
+        self.assertIsNotNone(stage)
+        self.assertIn('class="graph-hint"', stage.group(1))
+        # the legend comes after the stage, outside it
+        self.assertLess(page.index('class="graph-stage"'), page.index('class="graph-legend"'))
+        self.assertNotIn("graph-hint", page[page.index('class="graph-legend"'):].split("</section>")[0])
+        # the hint is positioned against the stage, which ends above the legend
+        self.assertRegex(page, r"\.graph-stage \{ position: relative; \}")
+
+    def test_hint_is_never_positioned_against_the_wrap(self):
+        page = self.render(self.BLOCK)
+        self.assertNotRegex(page, r'class="graph-wrap"[^>]*>(?:(?!graph-stage).)*graph-hint')
+
+    def test_no_legend_still_has_the_hint(self):
+        block = dict(self.BLOCK, nodes=[{"id": "a", "title": "A"}], edges=[])
+        page = self.render(block)
+        self.assertNotIn('class="graph-legend"', page)
+        self.assertIn('class="graph-hint"', page)
+
+
 if __name__ == "__main__":
     unittest.main()

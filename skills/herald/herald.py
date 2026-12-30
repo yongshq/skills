@@ -960,15 +960,17 @@ def render_graph(block):
 
     body = (
         '<div class="graph-wrap" data-graph data-label="%s">'
+        '<div class="graph-stage">'
         '<div class="graph-view">'
         '<svg data-gw="%.1f" data-gh="%.1f" viewBox="0 0 %.1f %.1f" '
         'preserveAspectRatio="xMidYMid meet" role="img" aria-label="%s">%s</svg>'
+        "</div>"
+        '<div class="graph-hint">Drag to pan, scroll to zoom, click to expand</div>'
         "</div>"
         '<div class="graph-tools">'
         '<button type="button" data-gfit class="ghost-tool">Fit</button>'
         '<button type="button" data-gopen class="ghost-tool">Expand</button>'
         "</div>"
-        '<div class="graph-hint">Drag to pan, scroll to zoom, click to expand</div>'
         "%s</div>"
     ) % (esc(label), width, height, width, height, esc(label), "".join(svg), legend)
 
@@ -979,6 +981,7 @@ def render_graph(block):
 GRAPH_CSS = """
   .graph-card { overflow: hidden; }
   .graph-wrap { position: relative; background: var(--sunken); }
+  .graph-stage { position: relative; }
   .graph-view { height: 380px; overflow: hidden; cursor: grab; touch-action: none; }
   .graph-view.is-panning { cursor: grabbing; }
   .graph-view > svg { display: block; width: 100%; height: 100%; user-select: none; }
