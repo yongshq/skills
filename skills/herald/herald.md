@@ -241,14 +241,19 @@ ungrouped. The same script then `activate`s the app, so the browser comes to
 the front with or without the extension. The system default (only when the
 chosen app fails or none is installed) gets the same `open location`, told by
 the bundle id LaunchServices records for https; plain `open` is the last
-resort, and it loses the marker. Override the app with the `HERALD_BROWSER`
-environment variable, or `{"browser": "<app>"}` in
-`~/.herald/config.json` (the variable wins). With neither set, a reeve
-household's browser pick, if one is recorded, comes next, before Edge Dev and
-Edge: `$REEVE_HOME/config/browser-chrome` (default `~/.reeve`), one absolute
-executable path, opened as the `.app` that holds it (off macOS, as the browser
-command). A pick that cannot be used is warned about and skipped, never a
-failed render. `--which-browser` says which source won.
+resort, and it loses the marker. The browser comes from, first match wins:
+the `HERALD_BROWSER` environment variable (a one-off override); a reeve
+household's browser pick, if one is recorded,
+`$REEVE_HOME/config/browser-chrome` (default `~/.reeve`), one absolute
+executable path, opened as the `.app` that holds it, symlinks followed (off
+macOS, as the browser command; under WSL only a Windows `.exe` pick, a Linux
+one is warned about and skipped); `{"browser": "<app>"}` in
+`~/.herald/config.json`, for a machine with no pick; then Edge Dev and Edge.
+herald and the household share one choice: with a pick recorded, a
+`config.json` naming another browser is warned about and ignored, and the
+pick is changed with `reeve-browser choose <name>`. A pick that cannot be
+used is warned about and skipped, never a failed render. `--which-browser`
+says which source won.
 
 `Microsoft Edge Dev` is the user's development browser, and herald uses it on
 its debug profile only, never its everyday one (unless `HERALD_BROWSER` names
@@ -336,7 +341,8 @@ rewritten for 14 days is deleted whole, checked on every render; a booklet's
 pages live and go together, with its `.book.json` record, which every render
 of the booklet or of a file in it rewrites, so no sidebar ever points at a
 page already gone.
-`~/.herald/config.json` holds the browser choice.
+`~/.herald/config.json` holds the browser choice for a machine with no reeve
+pick.
 
 ## Writing the Markdown
 

@@ -41,22 +41,25 @@ Environment:
 | `HERALD_BROWSER` | see below | macOS: the app to open pages with (an AppleScript `open location`). Elsewhere: a browser command. |
 | `HERALD_DEBUG_PORT` | `9222` on macOS, `9223` under WSL | DevTools port of the debug browser, asked for its tabs before opening; on macOS with Edge Dev, also the port `edge-debug` is told to open and the one every page goes in through. |
 | `EDGE_DEBUG_PROFILE` | `~/.edge-debug-profile` | macOS with Edge Dev: the debug profile folder, the only one herald uses. |
-| `REEVE_HOME` | `~/.reeve` | Where a reeve household keeps its browser pick (`config/browser-chrome`), followed after herald's own settings. |
+| `REEVE_HOME` | `~/.reeve` | Where a reeve household keeps its browser pick (`config/browser-chrome`), followed ahead of herald's `config.json`. |
 | `HERALD_PROFILE_DIR` | `%USERPROFILE%\ChromeDebug` | WSL only: the debug Chrome's profile folder. |
 | `HERALD_TICKET_URL` | unset | Browse URL a ticket key in a page title is appended to, e.g. `https://example.atlassian.net/browse/`. Unset: no link. |
 
 Browser choice on macOS, first match wins:
 
-1. `HERALD_BROWSER`.
-2. `"browser"` in `$HERALD_HOME/config.json`, for example
-   `{"browser": "Microsoft Edge Dev"}`. A file that is not valid JSON is warned
-   about and ignored.
-3. A reeve household's browser pick, if one is recorded:
+1. `HERALD_BROWSER`, a one-off override for a run.
+2. A reeve household's browser pick, if one is recorded:
    `$REEVE_HOME/config/browser-chrome` (default `~/.reeve`), one line holding
    the browser's absolute executable path. The `.app` bundle that holds the
-   path is opened by name. No file is normal; a file that cannot be read, is
-   empty, or names a path that is not absolute, not there, or not inside a
-   `.app` is warned about and ignored.
+   path (symlinks followed) is opened by name. No file is normal; a file that
+   cannot be read, is empty, or names a path that is not absolute, not there,
+   or not inside a `.app` is warned about and ignored. Change it with
+   `reeve-browser choose <name>`.
+3. `"browser"` in `$HERALD_HOME/config.json`, for example
+   `{"browser": "Microsoft Edge Dev"}`, for a machine with no reeve pick. When
+   a pick exists it wins, and a `config.json` naming a different browser is
+   warned about (both named) and ignored, so herald and the household never
+   disagree. A file that is not valid JSON is warned about and ignored.
 4. `Microsoft Edge Dev` when `Microsoft Edge Dev.app` is in `/Applications` or
    `~/Applications`, else `Microsoft Edge`, else the system default (below).
 
@@ -98,8 +101,10 @@ page again and corrects the state, instead of trusting it as other routes do.
 
 Under WSL, pages open in Windows Chrome, in the debug profile when the
 debug Chrome is listening. Off macOS the same order holds, and a reeve
-household's browser pick is used as the browser command. `--which-browser` prints the choice and why, and
-whether the debug port answers.
+household's browser pick is used as the browser command. Under WSL only a
+Windows `.exe` pick is followed: a Linux-side pick is warned about and
+skipped, so pages keep opening in Windows. `--which-browser` prints the
+choice and why, and whether the debug port answers.
 
 ## How it works
 
@@ -264,9 +269,11 @@ Standard library only. The headless timeline tests run when a Chromium browser
 is found: `HERALD_TEST_BROWSER` (its binary, for example Edge's
 `/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge`), else a reeve
 household's browser pick, if one is recorded and runnable, else a Chrome or
-Chromium install. They skip otherwise, and use a throwaway profile and no
-system keychain, whichever binary runs. The browser choice tests point
-`HERALD_HOME` and `REEVE_HOME` at temporary folders. The extension trace
+Chromium install. They print one line naming the binary and where it came
+from, or skip with a reason saying what was looked for, and use a throwaway
+profile and no system keychain, whichever binary runs. The browser choice
+tests point `HERALD_HOME` and `REEVE_HOME` at temporary folders. The
+extension trace
 (`node skills/herald/tests/extension_trace.mjs`) runs with plain node and is
 skipped without it.
 

@@ -2228,14 +2228,17 @@ class DebugPortCheck(unittest.TestCase):
 class MacBrowser(unittest.TestCase):
     """macOS opens pages by `open location`, naming the app on every open, so
     the system default browser is never changed: HERALD_BROWSER, else the
-    config file, else Microsoft Edge Dev (through its debug port, see
-    DebugEdge), else Microsoft Edge, else the default."""
+    reeve pick, else the config file, else Microsoft Edge Dev (through its
+    debug port, see DebugEdge), else Microsoft Edge, else the default."""
 
     def setUp(self):
-        self.dir = tempfile.mkdtemp(prefix="herald-mac-")
+        # Resolved, so a symlinked pick and the bundles here compare alike
+        # (macOS temp folders sit behind the /var -> /private/var link).
+        self.dir = os.path.realpath(tempfile.mkdtemp(prefix="herald-mac-"))
         self.apps = set()
         self.saved = (herald.MAC, herald.CONFIG_FILE, herald.os.path.isdir, os.environ.get("HERALD_BROWSER"),
-                      herald.LAUNCH_SERVICES, herald.REEVE_BROWSER_FILE)
+                      herald.LAUNCH_SERVICES, herald.REEVE_BROWSER_FILE, herald.WSL,
+                      herald.find_chrome)
         isdir = os.path.isdir
         herald.MAC = True
         herald.CONFIG_FILE = os.path.join(self.dir, "config.json")
@@ -2246,7 +2249,7 @@ class MacBrowser(unittest.TestCase):
 
     def tearDown(self):
         (herald.MAC, herald.CONFIG_FILE, herald.os.path.isdir, browser, herald.LAUNCH_SERVICES,
-         herald.REEVE_BROWSER_FILE) = self.saved
+         herald.REEVE_BROWSER_FILE, herald.WSL, herald.find_chrome) = self.saved
         if browser is None:
             os.environ.pop("HERALD_BROWSER", None)
         else:
@@ -2273,17 +2276,78 @@ class MacBrowser(unittest.TestCase):
         self.apps.add(bundle)
         return exe
 
-    def test_the_reeve_pick_beats_detection_and_loses_to_herald_settings(self):
+    def test_the_reeve_pick_beats_config_and_detection_and_loses_to_the_variable(self):
         self.apps = {"/Applications/Microsoft Edge Dev.app", "/Applications/Microsoft Edge.app"}
         self.reeve_pick(self.app("Google Chrome") + "\n")
         why = "the reeve browser pick in %s" % herald.REEVE_BROWSER_FILE
         (browser, said), _, err = quiet(herald.resolve_browser)
         self.assertEqual((browser, said), ("Google Chrome", why))
         self.assertEqual(err, "")
+        # config.json naming another browser: the pick wins, and one line
+        # says config.json is ignored, naming both and how to change the pick.
         self.config('{"browser": "Firefox"}')
-        self.assertEqual(herald.resolve_browser(), ("Firefox", herald.CONFIG_FILE))
+        (browser, said), _, err = quiet(herald.resolve_browser)
+        self.assertEqual((browser, said), ("Google Chrome", why))
+        self.assertEqual(err.count("\n"), 1, err)
+        for part in ('ignoring "browser" (Firefox) in %s' % herald.CONFIG_FILE,
+                     "Google Chrome", herald.REEVE_BROWSER_FILE, "`reeve-browser choose <name>`"):
+            self.assertIn(part, err)
+        # config.json naming the picked browser: nothing to say.
+        self.config('{"browser": "google chrome"}')
+        self.assertEqual(quiet(herald.resolve_browser)[::2], (("Google Chrome", why), ""))
+        # The variable beats both, silently.
+        self.config('{"browser": "Firefox"}')
         os.environ["HERALD_BROWSER"] = "Safari"
-        self.assertEqual(herald.resolve_browser(), ("Safari", "HERALD_BROWSER"))
+        self.assertEqual(quiet(herald.resolve_browser)[::2], (("Safari", "HERALD_BROWSER"), ""))
+
+    def test_config_is_used_where_there_is_no_pick(self):
+        self.apps = {"/Applications/Microsoft Edge Dev.app"}
+        self.config('{"browser": "Firefox"}')
+        self.assertEqual(quiet(herald.resolve_browser)[::2], (("Firefox", herald.CONFIG_FILE), ""))
+        # A pick that cannot be used counts as none: config.json, not detection.
+        self.reeve_pick("/nowhere/Google Chrome.app/Contents/MacOS/Google Chrome")
+        (route, _, err) = quiet(herald.resolve_browser)
+        self.assertEqual(route, ("Firefox", herald.CONFIG_FILE))
+        self.assertIn("does not exist", err)
+        self.assertNotIn('ignoring "browser"', err)
+
+    def test_a_symlinked_pick_follows_the_link_into_its_app(self):
+        exe = self.app("Google Chrome")
+        link = os.path.join(self.dir, "bin", "chrome")
+        os.makedirs(os.path.dirname(link))
+        os.symlink(exe, link)
+        self.reeve_pick(link)
+        self.assertEqual(quiet(herald.resolve_browser)[::2],
+                         (("Google Chrome", "the reeve browser pick in %s"
+                           % herald.REEVE_BROWSER_FILE), ""))
+
+    def test_on_wsl_only_a_windows_pick_is_followed(self):
+        herald.MAC, herald.WSL = False, True
+        chrome = "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe"
+        herald.find_chrome = lambda: chrome
+        why = "the reeve browser pick in %s" % herald.REEVE_BROWSER_FILE
+        # A Linux-side pick: one warning, then Windows Chrome as before.
+        linux = self.app("chrome")
+        self.reeve_pick(linux)
+        (route, _, err) = quiet(herald.resolve_browser)
+        self.assertEqual(route[0], None)
+        self.assertNotEqual(route[1], why)
+        self.assertEqual(err, "herald: reeve's pick is a Linux browser (%s); herald opens pages "
+                              "in Windows, using %s\n" % (linux, chrome))
+        # ... or config.json, when it names one, and the warning says so.
+        self.config('{"browser": "/mnt/c/Tools/chrome.exe"}')
+        (route, _, err) = quiet(herald.resolve_browser)
+        self.assertEqual(route, ("/mnt/c/Tools/chrome.exe", herald.CONFIG_FILE))
+        self.assertIn("using /mnt/c/Tools/chrome.exe", err)
+        self.assertEqual(err.count("\n"), 1, err)
+        os.remove(herald.CONFIG_FILE)
+        # A Windows .exe pick is followed as the command.
+        exe = os.path.join(self.dir, "Windows", "chrome.exe")
+        os.makedirs(os.path.dirname(exe))
+        with open(exe, "w") as fh:
+            fh.write("")
+        self.reeve_pick(exe)
+        self.assertEqual(quiet(herald.resolve_browser)[::2], ((exe, why), ""))
 
     def test_off_macos_the_reeve_pick_is_the_command(self):
         exe = self.app("chromium")
@@ -2947,7 +3011,8 @@ class DebugEdge(unittest.TestCase):
         # Edge Dev named by the reeve pick, not installed where detection
         # looks (only plain Edge is): the pick wins, and it is Edge Dev, so
         # edge-debug runs and the page goes in through the port.
-        bundle = os.path.join(self.dir, "Microsoft Edge Dev.app")
+        # Resolved: the pick's symlinks are followed (temp folders sit behind one).
+        bundle = os.path.join(os.path.realpath(self.dir), "Microsoft Edge Dev.app")
         exe = os.path.join(bundle, "Contents", "MacOS", "Microsoft Edge Dev")
         os.makedirs(os.path.dirname(exe))
         with open(exe, "w") as fh:
@@ -3322,6 +3387,11 @@ class DevServerOpen(unittest.TestCase):
         failed, _ = self.open()
         self.assertIsInstance(failed, SystemExit)
         self.assertIn("never the system default", str(failed))
+        # No pick here: choose one, config.json for a machine without one,
+        # the variable only for one run.
+        self.assertIn("`reeve-browser choose <name>`", str(failed))
+        self.assertIn('without a reeve pick, "browser" in %s' % herald.CONFIG_FILE, str(failed))
+        self.assertIn("HERALD_BROWSER=<name> overrides it for one run", str(failed))
         self.assertEqual(self.calls, [herald.mac_open_command("Microsoft Edge", self.MARKED)])
         # No herald browser at all: nothing runs.
         self.calls.clear()
@@ -3329,6 +3399,39 @@ class DevServerOpen(unittest.TestCase):
         failed, _ = self.open()
         self.assertIsInstance(failed, SystemExit)
         self.assertEqual(self.calls, [])
+
+    def test_a_failing_pick_points_at_the_pick_and_warns_once(self):
+        saved = herald.REEVE_BROWSER_FILE
+        herald.REEVE_BROWSER_FILE = os.path.join(self.dir, "browser-chrome")
+        try:
+            # A pick that opens but fails: the message points at the pick.
+            bundle = os.path.join(os.path.realpath(self.dir), "Google Chrome.app")
+            exe = os.path.join(bundle, "Contents", "MacOS", "Google Chrome")
+            os.makedirs(os.path.dirname(exe))
+            with open(exe, "w") as fh:
+                fh.write("")
+            self.apps = {bundle}
+            self.fail_apps = ("Google Chrome",)
+            with open(herald.REEVE_BROWSER_FILE, "w") as fh:
+                fh.write(exe)
+            failed, _ = self.open()
+            self.assertIn("Change the household browser pick with `reeve-browser choose <name>`",
+                          str(failed))
+            self.assertIn("HERALD_BROWSER=<name> overrides it for one run", str(failed))
+            self.assertNotIn(herald.CONFIG_FILE, str(failed))
+            # A bad pick is warned about once, not again for the message.
+            with open(herald.REEVE_BROWSER_FILE, "w") as fh:
+                fh.write("/nowhere/chrome")
+            self.apps = {"/Applications/Microsoft Edge.app"}
+            self.fail_apps = ("Microsoft Edge",)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    herald.open_url(self.URL, "Chamberlain")
+            self.assertEqual(err.getvalue().count("ignoring %s" % herald.REEVE_BROWSER_FILE), 1,
+                             err.getvalue())
+        finally:
+            herald.REEVE_BROWSER_FILE = saved
 
     def test_wsl_opens_in_chrome_and_never_the_default_handler(self):
         herald.MAC = False
@@ -3835,30 +3938,31 @@ def reeve_test_browser(pick_file=None):
 
 
 def headless_browser(pick_file=None):
-    """A Chromium browser to run pages in headless, and whether it is Windows
-    Chrome reached from WSL (paths then go through wslpath): HERALD_TEST_BROWSER,
-    else a reeve household's browser pick, else one found installed. Its
-    profile is a throwaway folder, so it never touches a browser the user has
-    open."""
+    """A Chromium browser to run pages in headless, whether it is Windows
+    Chrome reached from WSL (paths then go through wslpath), and where it came
+    from: HERALD_TEST_BROWSER, else a reeve household's browser pick, else one
+    found installed. Its profile is a throwaway folder, so it never touches a
+    browser the user has open."""
     if os.environ.get("HERALD_TEST_BROWSER"):
-        return os.environ["HERALD_TEST_BROWSER"], False
+        return os.environ["HERALD_TEST_BROWSER"], False, "HERALD_TEST_BROWSER"
     picked = reeve_test_browser(pick_file)
     if picked:
-        return picked, picked.lower().endswith(".exe") and bool(shutil.which("wslpath"))
+        return (picked, picked.lower().endswith(".exe") and bool(shutil.which("wslpath")),
+                "the reeve browser pick in %s" % (pick_file or REAL_REEVE_PICK))
     windows = next((p for p in herald.CHROME_PATHS if os.path.isfile(p)), None)
     if windows and shutil.which("wslpath"):
-        return windows, True
+        return windows, True, "Windows Chrome, found installed"
     for path in ("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
                  "/Applications/Chromium.app/Contents/MacOS/Chromium"):
         if os.path.isfile(path):
-            return path, False
+            return path, False, "found installed"
     for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser"):
         if shutil.which(name):
-            return shutil.which(name), False
-    return None, False
+            return shutil.which(name), False, "found on PATH"
+    return None, False, None
 
 
-CHROME, ON_WINDOWS = headless_browser()
+CHROME, ON_WINDOWS, CHROME_SOURCE = headless_browser()
 
 
 class HeadlessBrowserChoice(unittest.TestCase):
@@ -3885,9 +3989,11 @@ class HeadlessBrowserChoice(unittest.TestCase):
 
     def test_the_variable_then_the_reeve_pick(self):
         self.write_pick(self.exe + "\n")
-        self.assertEqual(headless_browser(self.pick), (self.exe, False))
+        self.assertEqual(headless_browser(self.pick),
+                         (self.exe, False, "the reeve browser pick in %s" % self.pick))
         os.environ["HERALD_TEST_BROWSER"] = "/custom/chrome"
-        self.assertEqual(headless_browser(self.pick), ("/custom/chrome", False))
+        self.assertEqual(headless_browser(self.pick),
+                         ("/custom/chrome", False, "HERALD_TEST_BROWSER"))
 
     def test_a_missing_or_bad_pick_falls_through_to_discovery(self):
         found = headless_browser(os.path.join(self.dir, "none"))
@@ -3897,9 +4003,16 @@ class HeadlessBrowserChoice(unittest.TestCase):
             self.assertEqual(headless_browser(self.pick), found, text)
 
 
-@unittest.skipUnless(CHROME, "no headless Chromium browser found; set HERALD_TEST_BROWSER")
+@unittest.skipUnless(CHROME, "no headless Chromium browser found: no HERALD_TEST_BROWSER, no "
+                     "runnable reeve browser pick in %s, no Chrome or Chromium installed; set "
+                     "HERALD_TEST_BROWSER" % REAL_REEVE_PICK)
 class Headless(unittest.TestCase):
     """The timeline as the browser builds it: order, days, latest, click to scroll."""
+
+    @classmethod
+    def setUpClass(cls):
+        # One line, so a run says which engine the assertions ran on.
+        print("\nheadless tests: %s (%s)" % (CHROME, CHROME_SOURCE), file=sys.stderr)
 
     def setUp(self):
         with_tracker(self)

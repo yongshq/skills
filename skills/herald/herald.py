@@ -2902,8 +2902,8 @@ def prune():
 # user's `edge-debug` launcher when its debug port (9222) does not answer, and
 # handed each URL through that port, never by AppleScript. Else Microsoft Edge,
 # else the system default. The system default browser is never changed: the
-# app is named on every open. HERALD_BROWSER, then "browser" in config.json,
-# then a reeve household's browser pick come before all of these.
+# app is named on every open. HERALD_BROWSER, then a reeve household's
+# browser pick, then "browser" in config.json come before all of these.
 #
 # WSL: Windows Chrome, as chrome.exe, into the debug profile when the debug
 # Chrome is listening on its port (9223), so agents can see the page.
@@ -2946,10 +2946,13 @@ def configured_browser():
 
 # A reeve household keeps one browser pick per machine, for every tool on it:
 # REEVE_BROWSER_FILE holds one line, the browser's absolute executable path,
-# and exists only while a browser is picked. herald follows it after its own
-# settings. On macOS the path maps to the .app bundle that holds it, opened by
-# name as any other app (so an Edge Dev pick takes the debug profile route);
-# elsewhere the path is the browser command.
+# and exists only while a browser is picked. herald follows it ahead of its
+# own config.json, which only a machine with no pick falls back to (one
+# setting, not two that can disagree); HERALD_BROWSER still beats it for one
+# run. On macOS the path, symlinks followed, maps to the .app bundle that holds
+# it, opened by name as any other app (so an Edge Dev pick takes the debug
+# profile route); elsewhere the path is the browser command. On WSL pages open
+# in Windows, so only a Windows .exe pick is followed there.
 REEVE_HOME = os.path.abspath(os.path.expanduser(os.environ.get("REEVE_HOME") or "~/.reeve"))
 REEVE_BROWSER_FILE = os.path.join(REEVE_HOME, "config", "browser-chrome")
 
@@ -2985,7 +2988,7 @@ def reeve_browser():
     elif not os.path.exists(path):
         problem = "%s does not exist" % path
     elif MAC:
-        app = mac_app_of(path)
+        app = mac_app_of(os.path.realpath(path))
         if not app or not os.path.isdir(app):
             problem = "%s is not inside a .app bundle" % path
         else:
@@ -2996,18 +2999,36 @@ def reeve_browser():
     return path
 
 
+def same_browser(name, picked):
+    """Whether a config.json "browser" names the browser picked: the same
+    app name (macOS, any case), or a command that is the picked path."""
+    if name.lower() == picked.lower():
+        return True
+    found = shutil.which(name) if not MAC else None
+    return bool(found) and os.path.realpath(found) == os.path.realpath(picked)
+
+
 def resolve_browser():
     """(browser, why). browser is an app name on macOS and a command
     elsewhere; None means the platform default (on macOS the system default
-    browser, on WSL Windows Chrome)."""
+    browser, on WSL Windows Chrome). HERALD_BROWSER, then the reeve pick, then
+    config.json, then detection; each warning is said once per call."""
     if os.environ.get("HERALD_BROWSER"):
         return os.environ["HERALD_BROWSER"], "HERALD_BROWSER"
+    picked = reeve_browser()
     configured = configured_browser()
+    if picked and WSL and not picked.lower().endswith(".exe"):
+        warn("reeve's pick is a Linux browser (%s); herald opens pages in Windows, using %s"
+             % (picked, configured or find_chrome() or "the system default"))
+        picked = None
+    if picked:
+        if configured and not same_browser(configured, picked):
+            warn('ignoring "browser" (%s) in %s: the household browser pick (%s, in %s) '
+                 'wins; change the pick with `reeve-browser choose <name>`'
+                 % (configured, CONFIG_FILE, picked, REEVE_BROWSER_FILE))
+        return picked, "the reeve browser pick in %s" % REEVE_BROWSER_FILE
     if configured:
         return configured, CONFIG_FILE
-    picked = reeve_browser()
-    if picked:
-        return picked, "the reeve browser pick in %s" % REEVE_BROWSER_FILE
     if MAC:
         for name in MAC_BROWSERS:
             for folder in ("/Applications", os.path.expanduser("~/Applications")):
@@ -3604,12 +3625,19 @@ def open_url(url, group=None):
             warn("%s is not a local dev server (localhost, 127.0.0.1, [::1], *.localhost, "
                  "*.test); opening it ungrouped" % parts.hostname)
             group = None
-    opener, _ = launch(url, url, lambda: False, default=False)
+    # Resolved once and passed on: a bad pick or config.json warns once.
+    route = resolve_browser()
+    opener, _ = launch(url, url, lambda: False, default=False, route=route)
     if opener is None:
-        browser, why = resolve_browser()
+        browser, why = route
+        if why.startswith("the reeve browser pick"):
+            fix = "Change the household browser pick with `reeve-browser choose <name>`"
+        else:
+            fix = ("Pick a household browser with `reeve-browser choose <name>` (on a machine "
+                   "without a reeve pick, \"browser\" in %s)" % CONFIG_FILE)
         sys.exit("herald: could not open %s in the herald browser (%s: %s); never the system "
-                 "default. Set HERALD_BROWSER or \"browser\" in %s."
-                 % (url, browser or "none found", why, CONFIG_FILE))
+                 "default. %s; HERALD_BROWSER=<name> overrides it for one run."
+                 % (url, browser or "none found", why, fix))
     print(url)
     if not group:
         print("herald: opened in %s" % opener)
