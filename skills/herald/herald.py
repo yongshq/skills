@@ -3023,8 +3023,14 @@ def resolve_browser():
     skipped = None
     if picked and WSL and not picked.lower().endswith(".exe"):
         skipped = picked
-        warn("reeve's pick is a Linux browser (%s); herald opens pages in Windows, using %s"
-             % (picked, configured or find_chrome() or "the system default"))
+        windows = configured or find_chrome()
+        if windows:
+            warn("reeve's pick is a Linux browser (%s); herald opens pages in Windows, using %s"
+                 % (picked, windows))
+        else:
+            warn("reeve's pick is a Linux browser (%s) and no Windows browser was found: "
+                 "--open and render fall back to the system default handler, --open-url "
+                 "opens nothing" % picked)
         picked = None
     if picked:
         if configured and not same_browser(configured, picked):
@@ -3033,6 +3039,8 @@ def resolve_browser():
                  % (configured, CONFIG_FILE, picked, REEVE_BROWSER_FILE))
         return picked, "the reeve browser pick in %s" % REEVE_BROWSER_FILE
     if configured:
+        if skipped:
+            return configured, "%s; %s" % (CONFIG_FILE, WSL_SKIPPED_PICK % skipped)
         return configured, CONFIG_FILE
     if MAC:
         for name in MAC_BROWSERS:
@@ -3645,12 +3653,14 @@ def open_url(url, group=None):
             sys.exit("herald: could not open %s in the herald browser: the one-off override "
                      "HERALD_BROWSER=%s failed; unset it or change it. Never the system default."
                      % (url, browser))
-        if why.startswith(WSL_SKIPPED_PICK.split("%s")[0]) and why.endswith("skipped on WSL"):
+        if why.endswith("skipped on WSL"):
             sys.exit("herald: could not open %s in the herald browser (%s): herald tried the "
                      "Windows browser %s instead; never the system default. Change the household "
-                     "browser pick to a Windows .exe with `reeve-browser choose <name>`; "
+                     "browser pick to a Windows .exe with `reeve-browser choose \"<path to a "
+                     "Windows .exe, e.g. /mnt/c/Program Files/Google/Chrome/Application/"
+                     "chrome.exe>\"` (a name would resolve to a Linux path on WSL); "
                      "HERALD_BROWSER=<name> overrides it for one run."
-                     % (url, why, find_chrome() or "(none found)"))
+                     % (url, why, browser or find_chrome() or "(none found)"))
         if why.startswith("the reeve browser pick"):
             fix = "Change the household browser pick with `reeve-browser choose <name>`"
         else:

@@ -2337,7 +2337,9 @@ class MacBrowser(unittest.TestCase):
         # ... or config.json, when it names one, and the warning says so.
         self.config('{"browser": "/mnt/c/Tools/chrome.exe"}')
         (route, _, err) = quiet(herald.resolve_browser)
-        self.assertEqual(route, ("/mnt/c/Tools/chrome.exe", herald.CONFIG_FILE))
+        self.assertEqual(route[0], "/mnt/c/Tools/chrome.exe")
+        self.assertTrue(route[1].startswith(herald.CONFIG_FILE), route)
+        self.assertTrue(route[1].endswith("skipped on WSL"), route)
         self.assertIn("using /mnt/c/Tools/chrome.exe", err)
         self.assertEqual(err.count("\n"), 1, err)
         os.remove(herald.CONFIG_FILE)
@@ -3429,7 +3431,23 @@ class DevServerOpen(unittest.TestCase):
         text = str(failed)
         self.assertIn("is a Linux browser, skipped on WSL", text)
         self.assertIn("tried the Windows browser /mnt/c/Chrome/chrome.exe", text)
-        self.assertIn("`reeve-browser choose <name>`", text)
+        self.assertIn('`reeve-browser choose "<path to a Windows .exe', text)
+        self.assertNotIn("choose <name>", text)
+        # The same with a config.json browser: the skipped pick is still
+        # named, with the path form, and the generic wording is not used.
+        herald.WSL = True
+        herald.reeve_browser = lambda: "/usr/bin/google-chrome"
+        herald.configured_browser = lambda: "/mnt/c/Edge/msedge.exe"
+        try:
+            failed, _ = self.open()
+        finally:
+            herald.reeve_browser, herald.configured_browser = saved
+            herald.WSL = False
+        text = str(failed)
+        self.assertIn("is a Linux browser, skipped on WSL", text)
+        self.assertIn("tried the Windows browser /mnt/c/Edge/msedge.exe", text)
+        self.assertIn('`reeve-browser choose "<path to a Windows .exe', text)
+        self.assertNotIn("without a reeve pick", text)
 
     def test_never_the_system_default(self):
         # The chosen app fails: no plain `open` after it.

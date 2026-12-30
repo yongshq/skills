@@ -276,7 +276,9 @@ that reason to the user; do not work around it with a bare `open`.
 
 On WSL the page opens in Windows Chrome, into the debug profile
 (`HERALD_PROFILE_DIR`, else `%USERPROFILE%\ChromeDebug`) when the debug Chrome
-is listening on its port, so agents can see it. On plain Linux, Chrome or
+is listening on its port, so agents can see it. A Windows browser other than
+`chrome.exe` (a pick, config.json or HERALD_BROWSER) opens without the debug
+profile, so agents watching the debug port do not see it. On plain Linux, Chrome or
 Chromium, else `xdg-open`.
 
 Before opening, `--open` asks the debug browser for its tabs through its
