@@ -4862,6 +4862,38 @@ def graph_parallel(pairs, tags):
             "edges": [{"from": x, "to": y, "label": t} for (x, y), t in zip(pairs, tags)]}
 
 
+def graph_fanwrap(n=12, jumps=(5, 8, 11)):
+    """A chain of n that wraps onto rows, plus jumps from its first box."""
+    nodes = [("n%d" % i, "Node %d" % i, ["does thing %d" % i]) for i in range(n)]
+    pairs = [("n%d" % i, "n%d" % (i + 1)) for i in range(n - 1)] + [("n0", "n%d" % j) for j in jumps]
+    block = graph_block("Fanwrap%d" % n, nodes, pairs)
+    for e in block["edges"]:
+        if e["from"] == "n0" and int(e["to"][1:]) in jumps:
+            e["label"] = "jump %s" % e["to"][1:]
+    return block
+
+
+def graph_fwback():
+    nodes = [("n%d" % i, "Node %d" % i, ["does thing %d" % i]) for i in range(14)]
+    return graph_block("Fwback", nodes, [("n%d" % i, "n%d" % (i + 1)) for i in range(13)]
+                       + [("n13", "n0"), ("n12", "n1")])
+
+
+def graph_r243():
+    """Fitted by width on the cards from 561px to about 610px, where the
+    drawing sits at the card's left edge and shrinks with it."""
+    def node(i, title, rows):
+        return {"id": "v%d" % i, "title": "N" * title, "rows": ["r" * k for k in rows]}
+
+    nodes = [node(1, 17, (12, 8, 11)), node(2, 3, ()), node(3, 14, ()), node(4, 9, (25, 21)),
+             node(5, 23, ()), node(6, 4, (8, 23, 12, 21)), node(7, 4, (29,)),
+             node(8, 10, (6, 17, 25, 7, 5)), node(9, 23, ()), node(10, 6, ()), node(11, 6, ()),
+             node(13, 17, (20, 29)), node(14, 3, (8,)), node(15, 12, ())]
+    pairs = [(2, 9), (5, 13), (8, 10), (10, 5), (11, 14), (13, 3), (15, 5)]
+    return {"type": "graph", "label": "R243", "nodes": nodes,
+            "edges": [{"from": "v%d" % a, "to": "v%d" % b, "label": "x" * 7} for a, b in pairs]}
+
+
 def graph_web(n=60, m=98, cols=27, span=8):
     """A big, dense diagram: n boxes over `cols` columns, each fed from the
     column before, plus edges reaching up to `span` columns on, picked by a
@@ -5078,14 +5110,20 @@ class GraphLayout(unittest.TestCase):
 
     def test_nothing_is_drawn_where_the_hint_sits_on_a_narrow_card(self):
         # A drawing fitted by height moves left as the card narrows, so its
-        # bottom-left box can reach the hint: keep 8px clear at every width.
+        # bottom-left box can reach the hint; one fitted by width sits at the
+        # left edge and shrinks with the card, so a box low in it can be in
+        # the hint on cards in between and on neither end. Keep 8px clear at
+        # every width.
         def pairs(n, rows):
             nodes = [("%s%d" % (c, i), "Box %s%d" % (c, i), ["row %d" % r for r in range(rows)])
                      for i in range(n) for c in "ab"]
             return graph_block("Pairs%d" % n, nodes, [("a%d" % i, "b%d" % i) for i in range(n)])
 
-        for block in [pairs(8, 3)] + [pairs(n, 2) for n in (4, 5, 6)]:
+        for block in [pairs(8, 3)] + [pairs(n, 2) for n in (4, 5, 6)] + [graph_r243()]:
             _, boxes, paths, labels, (w, h) = self.parse(block)
+            if block["label"] == "R243":
+                # it fills the view exactly on a card between the two ends
+                self.assertTrue(561 < w * 380.0 / h < 780, w * 380.0 / h)
             marks = [p for pts in paths for p in pts]
             marks += [(r[0], r[1] + r[3]) for r in labels + list(boxes.values())]
             for card in range(561, 781):
@@ -5100,19 +5138,45 @@ class GraphLayout(unittest.TestCase):
         # Node 0 is alone in its column, the target is to its right but two
         # rows down: it leaves from the bottom, not out of the right side and
         # back under itself to the margin.
-        nodes = [("n%d" % i, "Node %d" % i, ["does thing %d" % i]) for i in range(12)]
-        pairs = [("n%d" % i, "n%d" % (i + 1)) for i in range(11)]
-        pairs += [("n0", "n5"), ("n0", "n8"), ("n0", "n11")]
-        block = graph_block("Fanwrap", nodes, pairs)
-        for i, e in enumerate(block["edges"]):
-            if e["to"] in ("n5", "n8", "n11") and e["from"] == "n0":
-                e["label"] = "jump %s" % e["to"][1:]
+        block = graph_fanwrap()
         _, boxes, paths, _, _ = self.parse(block)
         k = [(e["from"], e["to"]) for e in block["edges"]].index(("n0", "n11"))
         src = boxes["n0"]
         self.assertAlmostEqual(paths[k][0][1], src[1] + src[3], delta=0.5)
         self.assertLess(paths[k][1][0], src[0] + src[2])
         self.assertGreater(paths[k][1][1], src[1] + src[3])
+
+    def test_two_edges_never_run_down_one_line(self):
+        # A top entry under a drop out of the box above, as Node 7's drop to
+        # Node 8 over "jump 11"'s entry into Node 11, would join into one
+        # line that wires Node 7 straight to Node 11. No two edges run down
+        # within 6px of each other where both go.
+        def downs(d):
+            toks = re.findall(r"[MLCQ]|-?\d+(?:\.\d+)?", d)
+            out, i, cmd, pen = [], 0, None, None
+            while i < len(toks):
+                if toks[i] in "MLCQ":
+                    cmd, i = toks[i], i + 1
+                    continue
+                take = {"M": 2, "L": 2, "C": 6, "Q": 4}[cmd]
+                end = (float(toks[i + take - 2]), float(toks[i + take - 1]))
+                i += take
+                if cmd == "L" and abs(end[0] - pen[0]) < 0.05:
+                    out.append((end[0], min(pen[1], end[1]), max(pen[1], end[1])))
+                pen = end
+            return out
+
+        for block in (graph_fanwrap(), graph_fanwrap(20, (5, 8, 11, 14, 17, 19)), graph_fwback()):
+            svg = herald.render_graph(block)
+            lines = [downs(d) for d in re.findall(r'<path class="gedge" d="([^"]+)"', svg)]
+            self.assertEqual(len(lines), len(block["edges"]))
+            for i, a in enumerate(lines):
+                for j in range(i + 1, len(lines)):
+                    for x1, top1, end1 in a:
+                        for x2, top2, end2 in lines[j]:
+                            self.assertFalse(abs(x1 - x2) < 6.0 and min(end1, end2) > max(top1, top2),
+                                             "%s: edges %d and %d both run down x %.1f"
+                                             % (block["label"], i, j, x1))
 
     def test_the_hint_band_is_kept_only_where_the_hint_is(self):
         # A narrow, tall drawing is centred well clear of the hint, so it

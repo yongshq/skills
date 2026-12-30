@@ -1414,6 +1414,47 @@ def _graph_geometry(ctx, bands):
         tops_.setdefault(segs[s][1], []).append(s)
     spread(bottoms, lambda s: lane_x.get((s, 1), lane_x.get((s, 2), centre(segs[s][1]))), 0)
     spread(tops_, lambda s: lane_x.get((s, 1), lane_x[s, 0]), 2)
+
+    # A line down into a row must not carry on the line of another edge
+    # coming down into the same channel from the row above, as a top entry
+    # under a drop out of the box above does: the two read as one line, the
+    # upper box wired straight to the lower. A port that does moves along
+    # its side of the box, to the nearest point clear of every such line
+    # and of its neighbours on that side: an entry on the top first, else
+    # the exit on the bottom. It moves a port a few px, too little to score
+    # a wrap on, so drafts skip it.
+    def unstack(e, s, key, ports, others):
+        lo, hi = box[e][0] + 14.0, box[e][0] + box[e][2] - 14.0
+        step = min(12.0, (hi - lo) / len(ports)) if ports else 0.0
+
+        def ok(x):
+            return (all(abs(x - o) >= GRAPH_TRACK for o in others)
+                    and all(abs(x - lane_x[p, key]) >= step - 0.01 for p in ports))
+
+        x0 = lane_x[s, key]
+        if ok(x0):
+            return
+        for d in range(1, int(hi - lo) + 1):
+            for x in (x0 - d, x0 + d):
+                if lo <= x <= hi and ok(x):
+                    lane_x[s, key] = x
+                    return
+
+    for r in [] if ctx.get("draft") else range(len(bands) - 1):
+        into = [s for s, (u, v, _, _) in enumerate(segs)
+                if not same(u, v) and band_of[lay[u]] == r and (s, 0) in lane_x]
+        onto = [s for s, (u, v, _, _) in enumerate(segs)
+                if not same(u, v) and band_of[lay[v]] == r + 1 and (s, 2) in lane_x]
+        for s in onto:
+            if s in top_in:
+                v = segs[s][1]
+                unstack(v, s, 2, [t for t in tops_[v] if t != s],
+                        [lane_x[t, 0] for t in into if segs[t][2] != segs[s][2]])
+        for s in into:
+            if s in down:
+                u = segs[s][0]
+                unstack(u, s, 0, [t for t in bottoms[u] if t != s],
+                        [lane_x[t, 2] for t in onto if segs[t][2] != segs[s][2]])
     runs = [[] for _ in bands]
     for s, (u, v, _, _) in enumerate(segs):
         if same(u, v):
@@ -1593,16 +1634,30 @@ def _graph_geometry(ctx, bands):
     marks = [(b[0], b[1] + b[3]) for b in kept]
     marks += [(r["label"][0], r["label"][1] + r["label"][3]) for r in routes if r["label"]]
     marks += [p for pts in lines for p in pts]
-    # The drawing sits centred in the card, so a narrower card moves it left
-    # when it is fitted by height: test the widest and the narrowest desktop
-    # card, the two ends of how far left it can sit.
-    hit = False
-    for card in (GRAPH_FIT[0], GRAPH_CARD_MIN):
-        scale = min(card / width, GRAPH_FIT[1] / (bottom + foot))
-        ox = (card - width * scale) / 2.0
-        oy = (GRAPH_FIT[1] - (bottom + foot) * scale) / 2.0
-        hit = hit or any(ox + x * scale < GRAPH_HINT_W and oy + y * scale > GRAPH_FIT[1] - GRAPH_HINT
-                         for x, y in marks)
+    # The drawing sits centred in the card, so on any desktop card (561 to
+    # 780px) it is fitted one of two ways. Fitted by height, on cards at or
+    # above the width it exactly fills the view at, a narrower card only
+    # moves it left: the narrowest such card is the worst. Fitted by width,
+    # below that, it sits at the left edge and shrinks with the card, so a
+    # mark (x, y) in the lower half of the drawing is in the hint on the
+    # cards from where it drops into the band to where it moves right of
+    # the hint, and that range is tested against those cards.
+    height = bottom + foot
+    tight = width * GRAPH_FIT[1] / height
+    lo, hi = GRAPH_CARD_MIN, min(GRAPH_FIT[0], tight)
+    card = min(max(tight, GRAPH_CARD_MIN), GRAPH_FIT[0])
+    scale = min(card / width, GRAPH_FIT[1] / height)
+    ox = (card - width * scale) / 2.0
+    oy = (GRAPH_FIT[1] - height * scale) / 2.0
+    hit = any(ox + x * scale < GRAPH_HINT_W and oy + y * scale > GRAPH_FIT[1] - GRAPH_HINT
+              for x, y in marks)
+    for x, y in ([] if hit or lo >= hi else marks):
+        if y > height / 2.0:
+            enters = (GRAPH_FIT[1] / 2.0 - GRAPH_HINT) * width / (y - height / 2.0)
+            leaves = GRAPH_HINT_W * width / x if x > 0 else hi
+            if max(enters, lo) < min(leaves, hi):
+                hit = True
+                break
     if hit:
         foot = max(GRAPH_PAD_FOOT, GRAPH_HINT * bottom / (GRAPH_FIT[1] - GRAPH_HINT))
     # How far each edge goes for the shortest way it could go clear of the
