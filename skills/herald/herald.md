@@ -455,7 +455,7 @@ rather than by hand. Relative image paths read from the JSON file's folder.
 | `stats` | `items` of `[value, label, note]` or `{value, label, note}`, `label` | Stat tiles. |
 | `compare` | `items` of `[src, caption]` or `{src, caption}`, `label` | Before and after. |
 | `image`, `video`, `media` | `src`, `caption`, `alt`, `label` | One image or video with its caption. |
-| `graph` | `nodes` of `{id, title, rows, group}`, `edges` of `{from, to, card, label}`, `label` | A pannable diagram; layout is computed, never give coordinates. Edges route around boxes, labels sit on their edge, and a diagram too wide for the card wraps onto rows. |
+| `graph` | `nodes` of `{id, title, rows, group}`, `edges` of `{from, to, card, label}`, `label` | A pannable diagram; layout is computed, never give coordinates. Edges route around boxes, labels sit on their edge (a long one is cut short, its full text on hover), and a diagram too wide for the card wraps onto rows. |
 | `note` | `body` | A muted aside. |
 
 A plan page reads well as `facts` for the context, an unlabelled `doc` for what

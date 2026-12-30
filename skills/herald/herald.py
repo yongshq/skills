@@ -36,6 +36,7 @@ import html
 import io
 import itertools
 import json
+import math
 import os
 import platform
 import plistlib
@@ -804,10 +805,10 @@ class Assets:
 # the boxes there instead of under one of them. Edges leave and enter a box at
 # spread ports, curve only in the open gap between two columns, and each gap
 # is as wide as the labels and the slopes crossing it need. A diagram too wide
-# for the card wraps onto more rows: an edge that wraps goes down the right
-# margin, along the channel between the rows and in from the left. A label
-# sits on a clear stretch of its own edge, on a halo the line cannot show
-# through.
+# for the card wraps onto more rows: an edge that wraps goes down the gap
+# beside its source, along the channel between the rows and down the gap just
+# left of its target. A label sits on a clear stretch of its own edge, on a
+# halo the line cannot show through.
 
 GRAPH_HEAD_H = 30.0
 GRAPH_ROW_H = 18.0
@@ -818,11 +819,13 @@ GRAPH_LANE = 18.0        # between a box and an edge passing it, or two such edg
 GRAPH_TRACK = 11.0       # between parallel edges in a wrap margin or channel
 GRAPH_PAD = 26.0
 GRAPH_PAD_FOOT = 40.0
+GRAPH_HINT = 36.0        # screen px at the bottom of the view kept clear for the hint
 GRAPH_MIN_W = 142.0
 GRAPH_MAX_W = 320.0
 GRAPH_GROUPS = 6
 GRAPH_CHAR = 6.7         # one character of an edge label, 11px monospace
 GRAPH_LABEL_H = 16.0
+GRAPH_LABEL_MAX = 28     # characters of an edge label shown; the rest in its tooltip
 GRAPH_FIT = (780.0, 380.0)   # the card's view, which a wrap tries to fill
 GRAPH_WRAP_COLS = 5      # more columns than this, or wider than
 GRAPH_WRAP_RATIO = 2.5   # this times the height, and rows are tried
@@ -840,6 +843,14 @@ def _graph_size(node):
 
 def _graph_tag(edge):
     return str(edge.get("card") or edge.get("label") or "")
+
+
+def _graph_shown(tag):
+    """The part of a label drawn on the line: a long one is cut short, so it
+    does not widen its whole gap, and keeps its full text in a tooltip."""
+    if len(tag) <= GRAPH_LABEL_MAX:
+        return tag
+    return tag[:GRAPH_LABEL_MAX - 1].rstrip() + "\u2026"
 
 
 def _graph_acyclic(ids, links):
@@ -1017,6 +1028,43 @@ def _graph_hits(a, b, pad=0.0):
             and a[1] - pad < b[1] + b[3] and b[1] - pad < a[1] + a[3])
 
 
+def _graph_crosses(p, q, r):
+    """Whether the straight piece p-q of a line passes through rectangle r."""
+    t0, t1 = 0.0, 1.0
+    for s, d, lo, hi in ((p[0], q[0] - p[0], r[0], r[0] + r[2]),
+                         (p[1], q[1] - p[1], r[1], r[1] + r[3])):
+        if abs(d) < 1e-9:
+            if not lo < s < hi:
+                return False
+            continue
+        a, b = sorted(((lo - s) / d, (hi - s) / d))
+        t0, t1 = max(t0, a), min(t1, b)
+        if t0 >= t1:
+            return False
+    return True
+
+
+def _graph_channel(runs):
+    """The order, top to bottom, of the runs along one channel between two
+    rows that crosses least. A run (key, x_in, x_out) comes down into the
+    channel at x_in and leaves it downward at x_out, so it crosses a run below
+    it when its way out lands inside that run, and a run above it when its way
+    in drops through that one."""
+
+    def cost(a, b):
+        lo, hi = sorted((b[1], b[2]))
+        n = lo < a[2] < hi
+        lo, hi = sorted((a[1], a[2]))
+        return n + (lo < b[1] < hi)
+
+    runs = sorted(runs, key=lambda r: (r[1] + r[2], r[0]))
+    if len(runs) > 6:
+        return runs
+    return list(min(itertools.permutations(runs),
+                    key=lambda p: sum(cost(p[i], p[j]) for i in range(len(p))
+                                      for j in range(i + 1, len(p)))))
+
+
 def _graph_layout(nodes, edges):
     """Deterministic layered layout, left to right, wrapped onto rows when it
     would be too wide for the card.
@@ -1043,7 +1091,7 @@ def _graph_layout(nodes, edges):
     for k, (a, b) in enumerate(pairs):
         chain = [index[a]]
         for c in range(layer[a] + 1, layer[b]):
-            el.append({"node": None, "layer": c, "w": 0.0, "h": 2.0})
+            el.append({"node": None, "layer": c, "w": 0.0, "h": 2.0, "edge": k})
             chain.append(len(el) - 1)
         chain.append(index[b])
         chains.append(chain)
@@ -1074,12 +1122,16 @@ def _graph_layout(nodes, edges):
             yield [list(range(a, b)) for a, b in zip(edges, edges[1:])]
 
     def score(geo, bands):
-        # A row costs, and so does every edge that has to wrap round to the
-        # next row: wrapping has to earn its keep with a clearly bigger fit.
-        row = {c: r for r, cols in enumerate(bands) for c in cols}
-        cut = sum(1 for u, v, _, _ in segs if row[el[u]["layer"]] != row[el[v]["layer"]])
+        # A row costs, so does the share of edges that wrap round to the next
+        # row, and so does every edge that goes the long way round: wrapping
+        # has to earn its keep with a bigger fit and still read directly.
         fit = min(GRAPH_FIT[0] / geo["width"], GRAPH_FIT[1] / geo["height"])
-        return fit / ((1.0 + 0.1 * cut) * 1.1 ** (len(bands) - 1))
+        n = max(len(links), 1)
+        cut = geo["wrapped"] / n
+        loops = sum(max(0.0, r - 2.0) for r in geo["detour"]) / n
+        far = max(geo["detour"] + [0.0])
+        return fit / (1.1 ** (len(bands) - 1) * (1.0 + 0.3 * cut) * (1.0 + loops)
+                      * (1.0 + max(0.0, far - 2.5)))
 
     ctx = {"links": links, "flip": flip, "el": el, "chains": chains, "segs": segs,
            "order": order, "preds": preds, "succs": succs, "nodes": ids}
@@ -1101,7 +1153,7 @@ def _graph_layout(nodes, edges):
 
 def _graph_geometry(ctx, bands):
     """Place and route everything for one split of the columns into rows."""
-    el, order, preds, succs = ctx["el"], ctx["order"], ctx["preds"], ctx["succs"]
+    el, preds, succs = ctx["el"], ctx["preds"], ctx["succs"]
     band_of = {}
     for r, cols in enumerate(bands):
         for c in cols:
@@ -1110,6 +1162,16 @@ def _graph_geometry(ctx, bands):
 
     def same(a, b):
         return band_of[lay[a]] == band_of[lay[b]]
+
+    # An edge whose ends sit in different rows wraps. It gives up its
+    # waypoints and becomes one segment, routed round the boxes between its
+    # ends instead of along every column on the way.
+    links, chains = ctx["links"], ctx["chains"]
+    wrapped = [not same(ch[0], ch[-1]) for ch in chains]
+    live = [bool(e["node"]) or not wrapped[e["edge"]] for e in el]
+    order = [[e for e in col if live[e]] for col in ctx["order"]]
+    segs = [sg for sg in ctx["segs"] if not wrapped[sg[2]]]
+    segs += [(ch[0], ch[-1], k, 0) for k, ch in enumerate(chains) if wrapped[k]]
 
     def sep(a, b):
         gap = GRAPH_GAP_Y if el[a]["node"] and el[b]["node"] else GRAPH_LANE
@@ -1128,7 +1190,7 @@ def _graph_geometry(ctx, bands):
         for e in col:
             cy[e] -= y / 2.0
     pull = [[(x, 1.0 + (not el[e]["node"]) * 2.0 + (not el[x]["node"]) * 2.0)
-             for x in preds[e] + succs[e] if same(e, x)] for e in range(len(el))]
+             for x in preds[e] + succs[e] if live[x] and same(e, x)] for e in range(len(el))]
     for sweep in range(12):
         cols = range(len(order)) if sweep % 2 == 0 else range(len(order) - 1, -1, -1)
         for c in cols:
@@ -1153,11 +1215,13 @@ def _graph_geometry(ctx, bands):
 
     # Which segment of each labelled edge should carry its label: the one
     # nearest the middle of the edge, preferring a gap inside a row.
-    links, chains, segs = ctx["links"], ctx["chains"], ctx["segs"]
-    tags = [_graph_tag(e) for e in links]
+    tags = [_graph_shown(_graph_tag(e)) for e in links]
     home = {}
     for k, chain in enumerate(chains):
         if not tags[k]:
+            continue
+        if wrapped[k]:
+            home[k] = 0
             continue
         n = len(chain) - 1
         picks = sorted(range(n), key=lambda i: (abs(i - (n - 1) / 2.0), i))
@@ -1181,31 +1245,11 @@ def _graph_geometry(ctx, bands):
     for c in range(depth):
         gap[c] = max(gap[c], 48.0 + 7.0 * count[c]) + ctx.get("widen", {}).get(c, 0.0)
 
-    # Wrapping edges: one per segment from the last column of a row to the
-    # first of the next, each on its own track in the right margin, the
-    # channel and the left margin, nested so they do not cross each other.
-    wraps = [[] for _ in bands]
-    for s, (u, v, k, i) in enumerate(segs):
-        if not same(u, v):
-            wraps[band_of[lay[u]]].append(s)
-    lead = GRAPH_PAD + max([GRAPH_LANE + (len(w) - 1) * GRAPH_TRACK for w in wraps if w] or [0.0])
-
-    col_x = [0.0] * depth
-    band_right = []
-    for cols in bands:
-        x = lead
-        for c in cols:
-            col_x[c] = x
-            x += col_w[c] + gap[c]
-        band_right.append(col_x[cols[-1]] + col_w[cols[-1]])
-
-    box = []
-    for i, e in enumerate(el):
-        c = lay[i]
-        box.append((col_x[c] + (col_w[c] - e["w"]) / 2.0, cy[i] - e["h"] / 2.0, e["w"], e["h"]))
-
     # Ports: the edges leaving one side of a box spread down that side in the
     # order of where they go, so they fan out instead of leaving as one line.
+    # An edge wrapping to a later row leaves at the bottom, toward the channel
+    # it goes down to, and arrives at the top, from the channel it comes down
+    # from.
     out_y, in_y = {}, {}
     leaving = [[] for _ in el]
     arriving = [[] for _ in el]
@@ -1219,7 +1263,7 @@ def _graph_geometry(ctx, bands):
             continue
         for side, ends in (("out", 1), ("in", 0)):
             mine = list(leaving[e] if side == "out" else arriving[e])
-            mine.sort(key=lambda s: (not same(segs[s][0], segs[s][1]),
+            mine.sort(key=lambda s: (1 if same(segs[s][0], segs[s][1]) else 2 if side == "out" else 0,
                                      cy[segs[s][ends]], segs[s][2]))
             n = len(mine)
             room = max(el[e]["h"] - 20.0, 0.0)
@@ -1230,19 +1274,80 @@ def _graph_geometry(ctx, bands):
         out_y.setdefault(s, cy[u])
         in_y.setdefault(s, cy[v])
 
+    # Wrapping edges: down a lane in the gap beside the source to the channel
+    # under its row, along the channel, and down a lane in the gap just left
+    # of the target, or in the left margin when the target opens its row.
+    # Only an edge that skips a whole row also runs down the left margin past
+    # it. The lanes in one gap nest so they do not cross each other: the
+    # lowest port leaves nearest its column, the highest arrives nearest.
+    first = {cols[0] for cols in bands}
+    drops, entries = {}, {}
+    margin = [[] for _ in bands]
+    passing = []
+    for s, (u, v, _, _) in enumerate(segs):
+        if same(u, v):
+            continue
+        drops.setdefault(lay[u], []).append(s)
+        if band_of[lay[v]] - band_of[lay[u]] > 1:
+            passing.append(s)
+            if lay[v] in first:
+                continue
+        if lay[v] in first:
+            margin[band_of[lay[v]]].append(s)
+        else:
+            entries.setdefault(lay[v], []).append(s)
+    for c in range(depth):
+        n = len(drops.get(c, ())) + len(entries.get(c + 1, ()))
+        if n and c != bands[band_of[c]][-1]:
+            gap[c] = max(gap[c] + n * GRAPH_TRACK, 2 * GRAPH_LANE + (n - 1) * GRAPH_TRACK + 12.0)
+    inner = max(len(m) for m in margin)
+    left = inner + len(passing)
+    lead = GRAPH_PAD + (GRAPH_LANE + (left - 1) * GRAPH_TRACK if left else 0.0)
+
+    col_x = [0.0] * depth
+    for cols in bands:
+        x = lead
+        for c in cols:
+            col_x[c] = x
+            x += col_w[c] + gap[c]
+
+    box = []
+    for i, e in enumerate(el):
+        c = lay[i]
+        box.append((col_x[c] + (col_w[c] - e["w"]) / 2.0, cy[i] - e["h"] / 2.0, e["w"], e["h"]))
+
+    lane_x = {}
+    for c, mine in drops.items():
+        for j, s in enumerate(sorted(mine, key=lambda s: (-out_y[s], s))):
+            lane_x[s, 0] = col_x[c] + col_w[c] + GRAPH_LANE + j * GRAPH_TRACK
+    for c, mine in entries.items():
+        for j, s in enumerate(sorted(mine, key=lambda s: (in_y[s], s))):
+            lane_x[s, 2] = col_x[c] - GRAPH_LANE - j * GRAPH_TRACK
+    for mine in margin:
+        for j, s in enumerate(sorted(mine, key=lambda s: (in_y[s], s))):
+            lane_x[s, 2] = lead - GRAPH_LANE - j * GRAPH_TRACK
+    for j, s in enumerate(passing):
+        lane_x[s, 1] = lead - GRAPH_LANE - (inner + j) * GRAPH_TRACK
+    runs = [[] for _ in bands]
+    for s, (u, v, _, _) in enumerate(segs):
+        if same(u, v):
+            continue
+        xs_ = [lane_x[s, p] for p in range(3) if (s, p) in lane_x]
+        rows_ = [band_of[lay[u]], band_of[lay[v]] - 1][:len(xs_) - 1]
+        for p, r in enumerate(rows_):
+            runs[r].append(((s, p), xs_[p], xs_[p + 1]))
+
     tops, y = [], GRAPH_PAD
     track = {}
     for r, cols in enumerate(bands):
         tops.append(y)
         y += band_h[r]
-        mine = sorted(wraps[r], key=lambda s: (out_y[s], segs[s][2]))
+        mine = _graph_channel(runs[r])
         n = len(mine)
-        labelled = any(home.get(segs[s][2]) == segs[s][3] for s in mine)
+        labelled = any(segs[key[0]][2] in home for key, _, _ in mine)
         step = GRAPH_LABEL_H + 6.0 if labelled else GRAPH_TRACK
-        for j, s in enumerate(mine):
-            track[s] = (band_right[r] + GRAPH_LANE + (n - 1 - j) * GRAPH_TRACK,
-                        y + GRAPH_LANE + (n - 1 - j) * step,
-                        lead - GRAPH_LANE - j * GRAPH_TRACK)
+        for j, (key, _, _) in enumerate(mine):
+            track[key] = y + GRAPH_LANE + j * step
         y += 2 * GRAPH_LANE + (n - 1) * step if n else GRAPH_GAP_Y * 1.5
     for i in range(len(el)):
         x, by, w, h = box[i]
@@ -1276,8 +1381,14 @@ def _graph_geometry(ctx, bands):
                 if x_end > left + 0.05:
                     here.append(("L", (x_end, y1)))
             else:
-                xr, ty, xl = track[s]
-                here += _graph_round([pen, (xr, y0), (xr, ty), (xl, ty), (xl, y1), (x_end, y1)])
+                pts, level = [pen], y0
+                lanes = [lane_x[s, p] for p in range(3) if (s, p) in lane_x]
+                for p, x in enumerate(lanes):
+                    pts.append((x, level))
+                    level = track[s, p] if p < len(lanes) - 1 else y1
+                    pts.append((x, level))
+                pts.append((x_end, y1))
+                here += _graph_round(pts)
             if not el[v]["node"]:
                 here.append(("L", (col_x[cv] + col_w[cv], y1)))
             for op in here:
@@ -1290,23 +1401,27 @@ def _graph_geometry(ctx, bands):
     # edge, and keep the first one clear of every box, every placed label and
     # every other line; failing that, the least crowded one.
     rects = box[:len(ctx["nodes"])]
+    # Every line as short straight pieces, filed by the grid cells they touch.
     cell, grid = 32.0, {}
     for j, route in enumerate([] if ctx.get("draft") else routes):
-        for px, py in _graph_sample(route["start"], route["ops"]):
-            grid.setdefault((int(px // cell), int(py // cell)), []).append((j, px, py))
+        pts = _graph_sample(route["start"], route["ops"])
+        for p, q in zip(pts, pts[1:]):
+            for gx in range(int(min(p[0], q[0]) // cell), int(max(p[0], q[0]) // cell) + 1):
+                for gy in range(int(min(p[1], q[1]) // cell), int(max(p[1], q[1]) // cell) + 1):
+                    grid.setdefault((gx, gy), []).append((j, p, q))
 
     def lines_under(r, k):
         """How many other edges pass under the rectangle r."""
         hit = set()
-        for gx in range(int((r[0] - 1.0) // cell), int((r[0] + r[2] + 1.0) // cell) + 1):
-            for gy in range(int((r[1] - 1.0) // cell), int((r[1] + r[3] + 1.0) // cell) + 1):
-                for j, px, py in grid.get((gx, gy), ()):
-                    if (j != k and r[0] - 1.0 < px < r[0] + r[2] + 1.0
-                            and r[1] - 1.0 < py < r[1] + r[3] + 1.0):
+        wide = (r[0] - 1.0, r[1] - 1.0, r[2] + 2.0, r[3] + 2.0)
+        for gx in range(int(wide[0] // cell), int((wide[0] + wide[2]) // cell) + 1):
+            for gy in range(int(wide[1] // cell), int((wide[1] + wide[3]) // cell) + 1):
+                for j, p, q in grid.get((gx, gy), ()):
+                    if j != k and j not in hit and _graph_crosses(p, q, wide):
                         hit.add(j)
         return len(hit)
 
-    placed, crowded = [], {}
+    placed, crowded, clash = [], {}, 0
     for k, route in enumerate(routes):
         route["label"] = None
         if not tags[k] or ctx.get("draft"):
@@ -1316,7 +1431,7 @@ def _graph_geometry(ctx, bands):
         for op, i in zip(route["ops"], route["owner"]):
             rank = (abs(i - home[k]), i)
             if op[0] == "C":
-                for n, t in enumerate((0.5, 0.38, 0.62, 0.27, 0.73, 0.17, 0.83)):
+                for n, t in enumerate((0.5, 0.38, 0.62, 0.27, 0.73, 0.17, 0.83, 0.1, 0.9)):
                     spots.append((rank, 0, n, _graph_bezier(pen, op[1], op[2], op[3], t)))
             elif op[0] == "L" and abs(op[1][1] - pen[1]) < 0.05:
                 lo, hi = sorted((pen[0], op[1][0]))
@@ -1324,6 +1439,15 @@ def _graph_geometry(ctx, bands):
                     for n, f in enumerate((0.5, 0.3, 0.7)):
                         x = min(max(lo + (hi - lo) * f, lo + lw / 2.0 + 4.0), hi - lw / 2.0 - 4.0)
                         spots.append((rank, 1, n, (x, pen[1])))
+                else:
+                    # A run too short for the label: it overhangs the run.
+                    spots.append((rank, 2, 0, ((lo + hi) / 2.0, pen[1])))
+            elif (op[0] == "L" and abs(op[1][0] - pen[0]) < 0.05
+                  and abs(op[1][1] - pen[1]) >= GRAPH_LABEL_H + 8.0):
+                # A wrapping edge's lane: on it, or failing that beside it.
+                mid = (pen[1] + op[1][1]) / 2.0
+                for n, dx in enumerate((0.0, lw / 2.0 + 4.0, -lw / 2.0 - 4.0)):
+                    spots.append((rank, 3, n, (pen[0] + dx, mid)))
             pen = op[-1]
         spots.sort(key=lambda sp: sp[:3])
         best = None
@@ -1331,7 +1455,7 @@ def _graph_geometry(ctx, bands):
             r = (x - lw / 2.0, y - GRAPH_LABEL_H / 2.0, lw, GRAPH_LABEL_H)
             bad = 1000 * sum(1 for b in rects if _graph_hits(r, b, 3.0))
             bad += 1000 * sum(1 for p in placed if _graph_hits(r, p, 2.0))
-            bad += 20 * lines_under(r, k)
+            bad += 100 * lines_under(r, k)
             score = (bad, n)
             if best is None or score < best[0]:
                 best = (score, r)
@@ -1341,27 +1465,49 @@ def _graph_geometry(ctx, bands):
             continue
         route["label"] = best[1]
         placed.append(best[1])
-        if best[0][0] >= 1000:
+        # Even another edge's line under it counts: the halo would hide that
+        # stretch of the line, which then looks broken.
+        clash += best[0][0]
+        if best[0][0]:
             seg = segs[by_edge[k][home[k]]]
             if same(seg[0], seg[1]):
                 c = lay[seg[0]]
-                crowded[c] = max(crowded.get(c, 0.0), lw / 2.0 + 16.0)
+                crowded[c] = max(crowded.get(c, 0.0), lw / 4.0 + 8.0)
 
-    xs = [b[0] + b[2] for b in box] + [t[0] for t in track.values()]
+    kept = [b for b, ok in zip(box, live) if ok]
+    xs = [b[0] + b[2] for b in kept] + list(lane_x.values())
     xs += [r["label"][0] + r["label"][2] for r in routes if r["label"]]
-    ys = [b[1] + b[3] for b in box] + [r["label"][1] + r["label"][3] for r in routes if r["label"]]
+    ys = [b[1] + b[3] for b in kept] + [r["label"][1] + r["label"][3] for r in routes if r["label"]]
+    ys += [op[-1][1] for r in routes for op in r["ops"]]
+    # The view's hint sits over the bottom GRAPH_HINT px of the card's 380px
+    # view. The drawing is never shown bigger than the view's height allows,
+    # so a foot of f under content h stays at least f * 380 / (h + f) px
+    # tall, whatever the card's width: solve that for the hint's band.
+    bottom = max(ys)
+    foot = max(GRAPH_PAD_FOOT, GRAPH_HINT * bottom / (GRAPH_FIT[1] - GRAPH_HINT))
+    # How far each edge goes for how far apart its ends are, to score a wrap.
+    detour = []
+    for k, route in enumerate(routes):
+        a, b = box[chains[k][0]], box[chains[k][-1]]
+        pts = _graph_sample(route["start"], route["ops"])
+        length = sum(math.hypot(p[0] - q[0], p[1] - q[1]) for p, q in zip(pts, pts[1:]))
+        apart = math.hypot(a[0] + a[2] / 2.0 - b[0] - b[2] / 2.0, a[1] + a[3] / 2.0 - b[1] - b[3] / 2.0)
+        detour.append(length / apart if apart else 1.0)
     geo = {"box": {nid: box[i] for i, nid in enumerate(ctx["nodes"])},
-           "routes": routes, "links": links,
-           # The bottom margin is deeper: the view's hint sits over it.
-           "width": round(max(xs) + GRAPH_PAD, 2), "height": round(max(ys) + GRAPH_PAD_FOOT, 2)}
+           "routes": routes, "links": links, "wrapped": sum(wrapped), "detour": detour,
+           "width": round(max(xs) + GRAPH_PAD, 2), "height": round(bottom + foot, 2)}
     # A label with no clear spot widens its gap and the row is laid out again,
-    # a few times at most.
+    # a few times at most. A round that clears nothing is not worth the room
+    # it takes, so the last one that did is kept.
+    geo["clash"] = clash
     widen = ctx.get("widen", {})
     if crowded and ctx.get("rounds", 0) < 3:
         more = dict(widen)
         for c, extra in crowded.items():
             more[c] = more.get(c, 0.0) + extra
-        return _graph_geometry(dict(ctx, widen=more, rounds=ctx.get("rounds", 0) + 1), bands)
+        again = _graph_geometry(dict(ctx, widen=more, rounds=ctx.get("rounds", 0) + 1), bands)
+        if again["clash"] < clash:
+            return again
     return geo
 
 
@@ -1398,9 +1544,12 @@ def render_graph(block):
     for route, e in zip(geo["routes"], geo["links"]):
         if route["label"]:
             x, y, w, h = route["label"]
+            tag = _graph_tag(e)
+            shown = _graph_shown(tag)
+            tip = "<title>%s</title>" % esc(tag) if shown != tag else ""
             svg.append('<rect class="gcard-bg" x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="4"/>'
-                       '<text class="gcard" x="%.1f" y="%.1f" text-anchor="middle">%s</text>'
-                       % (x, y, w, h, x + w / 2.0, y + h / 2.0 + 3.8, esc(_graph_tag(e))))
+                       '<text class="gcard" x="%.1f" y="%.1f" text-anchor="middle">%s%s</text>'
+                       % (x, y, w, h, x + w / 2.0, y + h / 2.0 + 3.8, tip, esc(shown)))
 
     for node in nodes:
         x, y, w, h = geo["box"][node["id"]]

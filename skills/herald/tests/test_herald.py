@@ -18,6 +18,7 @@ import http.client
 import io
 import itertools
 import json
+import math
 import os
 import plistlib
 import re
@@ -4809,6 +4810,69 @@ def graph_before():
         tag="status + report")
 
 
+def graph_saved():
+    """The second diagram from that report: one wrapped edge ran along the
+    view's hint, and wrapped edges went the long way round."""
+    return {"type": "graph", "label": "Saved", "nodes": [
+        {"id": "you", "title": "You", "rows": ["ask for work"]},
+        {"id": "reeve", "title": "Reeve", "rows": ["sends jobs out"]},
+        {"id": "scripts", "title": "Household scripts",
+         "rows": ["send, finish, land, push", "write memory by themselves", "never rely on my recall"]},
+        {"id": "worker", "title": "Worker", "rows": ["builds, reviews,", "researches"]},
+        {"id": "job", "title": "Job folder",
+         "rows": ["errands/<job>/", "instructions, status log, report", "files/  screenshots, CSVs, pages"]},
+        {"id": "card", "title": "Job note",
+         "rows": ["brain/jobs/<job>.md", "project, date, type, outcome", "keywords, links to files"]},
+        {"id": "timeline", "title": "Project timeline",
+         "rows": ["brain/projects/<project>.md", "one dated line per event:", "sent, finished, landed, pushed"]},
+        {"id": "index", "title": "Search index",
+         "rows": ["brain/index.sqlite", "built from the notes", "rebuildable any time"]},
+        {"id": "backfill", "title": "One-time backfill", "rows": ["1,506 past job folders", "turned into notes once"]}],
+        "edges": [{"from": a, "to": b, "label": t} for a, b, t in [
+            ("you", "reeve", "asks"), ("reeve", "scripts", "sends job"), ("scripts", "worker", "launches"),
+            ("worker", "job", "report + files"), ("scripts", "card", "writes + updates"),
+            ("scripts", "timeline", "adds a line"), ("job", "card", "summary, keywords"),
+            ("backfill", "card", "past jobs"), ("card", "index", "indexed"), ("timeline", "index", "indexed")]]}
+
+
+def graph_cycle():
+    return graph_block("Cycle", [(c, c.upper() + " stage", ["step " + c]) for c in "abcde"],
+                       [("a", "b"), ("b", "c"), ("c", "d"), ("d", "e"), ("e", "a"), ("b", "d")], tag="next")
+
+
+def graph_fan(n=14):
+    return graph_block("Fan", [("hub", "Hub", ["sends to all"])] +
+                       [("s%d" % i, "Spoke %d" % i, ["leaf"]) for i in range(n)],
+                       [("hub", "s%d" % i) for i in range(n)], tag="feeds")
+
+
+def graph_web(n=60, m=98, cols=27, span=8):
+    """A big, dense diagram: n boxes over `cols` columns, each fed from the
+    column before, plus edges reaching up to `span` columns on, picked by a
+    fixed pseudo-random sequence so the payload never changes."""
+    state = [7]
+
+    def pick(k):
+        state[0] = (state[0] * 1103515245 + 12345) % 2 ** 31
+        return (state[0] >> 8) % k
+
+    layer = sorted(i % cols for i in range(n))
+    by = {}
+    for i, c in enumerate(layer):
+        by.setdefault(c, []).append(i)
+    pairs = set()
+    for i, c in enumerate(layer):
+        if c:
+            pairs.add((by[c - 1][pick(len(by[c - 1]))], i))
+    while len(pairs) < m:
+        a = pick(n)
+        if layer[a] < cols - 1:
+            c = min(cols - 1, layer[a] + 1 + pick(span))
+            pairs.add((a, by[c][pick(len(by[c]))]))
+    return graph_block("Web", [("v%d" % i, "Node %d" % i, ["row %d" % i]) for i in range(n)],
+                       [("v%d" % a, "v%d" % b) for a, b in sorted(pairs)], tag="uses")
+
+
 class GraphLayout(unittest.TestCase):
     """Geometry of the computed layout, read back from the rendered SVG."""
 
@@ -4854,6 +4918,26 @@ class GraphLayout(unittest.TestCase):
         size = [float(v) for v in re.search(r'data-gw="([\d.]+)" data-gh="([\d.]+)"', svg).groups()]
         self.assertEqual(len(boxes), len(ids))
         return svg, dict(zip(ids, boxes)), paths, labels, size
+
+    @staticmethod
+    def crosses(p, q, r):
+        """Whether the straight piece p-q passes through rectangle r."""
+        t0, t1 = 0.0, 1.0
+        for s, d, lo, hi in ((p[0], q[0] - p[0], r[0], r[0] + r[2]),
+                             (p[1], q[1] - p[1], r[1], r[1] + r[3])):
+            if abs(d) < 1e-9:
+                if not lo < s < hi:
+                    return False
+                continue
+            a, b = sorted(((lo - s) / d, (hi - s) / d))
+            t0, t1 = max(t0, a), min(t1, b)
+            if t0 >= t1:
+                return False
+        return True
+
+    @staticmethod
+    def fit(w, h):
+        return min(780.0 / w, 380.0 / h)
 
     @staticmethod
     def inside(p, r, pad=0.5):
@@ -4957,6 +5041,75 @@ class GraphLayout(unittest.TestCase):
                                env=dict(os.environ, PYTHONHASHSEED=seed), check=True).stdout
                 for seed in ("1", "2", "3")}
         self.assertEqual(len(seen), 1, seen)
+
+    def test_nothing_is_drawn_where_the_hint_sits(self):
+        # The hint covers the bottom 28px of the 380px view; 36px are kept
+        # clear. The drawing is never shown bigger than 380 / h, so at that
+        # scale every line, label and box must end above the band, and at any
+        # smaller scale too.
+        for make in self.FIXTURES + (graph_saved, graph_fan, graph_cycle):
+            block = make()
+            _, boxes, paths, labels, (w, h) = self.parse(block)
+            lowest = max([p[1] for pts in paths for p in pts]
+                         + [r[1] + r[3] for r in labels + list(boxes.values())])
+            self.assertGreaterEqual((h - lowest) * 380.0 / h, 36.0 - 0.1,
+                                    "%s: lowest %.1f of %.1f" % (block["label"], lowest, h))
+
+    def test_a_wrapped_edge_takes_a_short_way_round(self):
+        # Down beside its source, along the channel, in just left of its
+        # target: not out round the margins of the whole drawing.
+        for make in (graph_before, graph_saved, graph_cycle, lambda: graph_chain(10)):
+            block = make()
+            _, boxes, paths, _, _ = self.parse(block)
+            self.assertGreater(len({round(r[1]) for r in boxes.values()}), 1, block["label"])
+            for e, pts in zip(block["edges"], paths):
+                a, b = boxes[e["from"]], boxes[e["to"]]
+                apart = math.hypot(a[0] + a[2] / 2 - b[0] - b[2] / 2, a[1] + a[3] / 2 - b[1] - b[3] / 2)
+                length = sum(math.hypot(p[0] - q[0], p[1] - q[1]) for p, q in zip(pts, pts[1:]))
+                self.assertLessEqual(length / apart, 2.5, "%s: %s->%s goes %.2fx as far as its ends are"
+                                     % (block["label"], e["from"], e["to"], length / apart))
+
+    def test_a_label_hides_no_other_line(self):
+        # A label's halo hides whatever line runs under it, which then looks
+        # broken. One spot in the dense fixture has no way out: two edges
+        # meet the same box side by side.
+        allowed = {"Before": 0, "Saved": 0, "Tree": 0, "Fan": 0, "Dense": 1}
+        for make in (graph_before, graph_saved, graph_tree, graph_fan, graph_dense):
+            block = make()
+            _, _, paths, labels, _ = self.parse(block)
+            self.assertEqual(len(labels), len(paths), block["label"])
+            under = [(k, j) for k, lb in enumerate(labels) for j, pts in enumerate(paths)
+                     if j != k and any(self.crosses(p, q, lb) for p, q in zip(pts, pts[1:]))]
+            self.assertLessEqual(len(under), allowed[block["label"]], "%s: %s" % (block["label"], under))
+
+    def test_a_big_dense_diagram_still_wraps(self):
+        # On one row its 27 columns could never fit better than about 0.13.
+        block = graph_web()
+        _, boxes, paths, labels, (w, h) = self.parse(block)
+        self.assertGreater(len({round(r[1]) for r in boxes.values()}), 1)
+        self.assertGreater(self.fit(w, h), 0.18)
+        for e, pts in zip(block["edges"], paths):
+            for nid, r in boxes.items():
+                if nid not in (e["from"], e["to"]):
+                    self.assertFalse([p for p in pts if self.inside(p, r)], "%s->%s crosses %s"
+                                     % (e["from"], e["to"], nid))
+
+    def test_a_long_label_is_cut_short_and_keeps_its_text_on_hover(self):
+        long = "a rather long edge label that keeps on going for a bit"
+        nodes = [("a", "Alpha", ["one"]), ("b", "Beta", ["two"]), ("c", "Gamma", ["three"])]
+        svg, _, _, labels, (w, h) = self.parse(graph_block("Long", nodes, [("a", "b"), ("b", "c"), ("a", "c")],
+                                                          tag=long))
+        self.assertEqual(svg.count("<title>%s</title>" % long), 3)
+        shown = re.findall(r'<text class="gcard"[^>]*><title>[^<]*</title>([^<]*)</text>', svg)
+        self.assertEqual(len(shown), 3)
+        for text in shown:
+            self.assertLessEqual(len(text), 28)
+            self.assertTrue(text.endswith("\u2026") and long.startswith(text[:-1]), text)
+        self.assertGreater(self.fit(w, h), 0.8)
+        # A label that fits is drawn whole, with no tooltip.
+        svg = herald.render_graph(graph_block("Fits", nodes, [("a", "b")], tag="x" * 28))
+        self.assertIn(">%s</text>" % ("x" * 28), svg)
+        self.assertNotIn("<title>", svg)
 
     def test_edges_without_labels_and_odd_payloads_still_draw(self):
         cases = [
