@@ -4846,6 +4846,22 @@ def graph_fan(n=14):
                        [("hub", "s%d" % i) for i in range(n)], tag="feeds")
 
 
+def graph_tree15():
+    return graph_block("Tree15", [("t%d" % i, "Node %d" % i, ["leaf %d" % i]) for i in range(15)],
+                       [("t%d" % ((i - 1) // 2), "t%d" % i) for i in range(1, 15)], tag="has")
+
+
+def graph_loose():
+    return graph_block("Loose", [("d%d" % i, "Part %d" % i, ["row %d" % i]) for i in range(10)], [])
+
+
+def graph_parallel(pairs, tags):
+    return {"type": "graph", "label": "Parallel " + "/".join(tags),
+            "nodes": [{"id": "a", "title": "Alpha", "rows": ["one side"]},
+                      {"id": "b", "title": "Beta", "rows": ["other side"]}],
+            "edges": [{"from": x, "to": y, "label": t} for (x, y), t in zip(pairs, tags)]}
+
+
 def graph_web(n=60, m=98, cols=27, span=8):
     """A big, dense diagram: n boxes over `cols` columns, each fed from the
     column before, plus edges reaching up to `span` columns on, picked by a
@@ -5043,17 +5059,32 @@ class GraphLayout(unittest.TestCase):
         self.assertEqual(len(seen), 1, seen)
 
     def test_nothing_is_drawn_where_the_hint_sits(self):
-        # The hint covers the bottom 28px of the 380px view; 36px are kept
-        # clear. The drawing is never shown bigger than 380 / h, so at that
-        # scale every line, label and box must end above the band, and at any
-        # smaller scale too.
-        for make in self.FIXTURES + (graph_saved, graph_fan, graph_cycle):
+        # The hint covers the bottom 28px and the left ~230px of the card's
+        # 780 x 380 view; 36px and 240px are kept clear. At the scale the
+        # drawing is fitted at, whatever is drawn over the hint's width must
+        # end above that band.
+        for make in self.FIXTURES + (graph_saved, graph_fan, graph_cycle, graph_tree15,
+                                     graph_loose):
+            block = make()
+            _, boxes, paths, labels, (w, h) = self.parse(block)
+            s = self.fit(w, h)
+            ox, oy = (780.0 - w * s) / 2, (380.0 - h * s) / 2
+            marks = [p for pts in paths for p in pts]
+            marks += [(r[0], r[1] + r[3]) for r in labels + list(boxes.values())]
+            over = [y for x, y in marks if ox + x * s < 240.0]
+            if over:
+                self.assertLessEqual(oy + max(over) * s, 380.0 - 36.0 + 0.1,
+                                     "%s: lowest %.1f of %.1f" % (block["label"], max(over), h))
+
+    def test_the_hint_band_is_kept_only_where_the_hint_is(self):
+        # A narrow, tall drawing is centred well clear of the hint, so it
+        # keeps the ordinary foot and the fit that goes with it.
+        for make in (graph_fan, graph_tree15, graph_loose):
             block = make()
             _, boxes, paths, labels, (w, h) = self.parse(block)
             lowest = max([p[1] for pts in paths for p in pts]
                          + [r[1] + r[3] for r in labels + list(boxes.values())])
-            self.assertGreaterEqual((h - lowest) * 380.0 / h, 36.0 - 0.1,
-                                    "%s: lowest %.1f of %.1f" % (block["label"], lowest, h))
+            self.assertAlmostEqual(h - lowest, 40.0, delta=0.1, msg=block["label"])
 
     def test_a_wrapped_edge_takes_a_short_way_round(self):
         # Down beside its source, along the channel, in just left of its
@@ -5068,6 +5099,56 @@ class GraphLayout(unittest.TestCase):
                 length = sum(math.hypot(p[0] - q[0], p[1] - q[1]) for p, q in zip(pts, pts[1:]))
                 self.assertLessEqual(length / apart, 2.5, "%s: %s->%s goes %.2fx as far as its ends are"
                                      % (block["label"], e["from"], e["to"], length / apart))
+
+    def test_a_wrapped_edge_under_or_left_of_its_source_drops_straight_down(self):
+        # Not out of the right side and back round the source in a U: out of
+        # its bottom into the channel, and into the top of a target with no
+        # box above it.
+        def ends(block, a, b):
+            _, boxes, paths, _, _ = self.parse(block)
+            k = [(e["from"], e["to"]) for e in block["edges"]].index((a, b))
+            return boxes[a], boxes[b], paths[k]
+
+        for block, a, b in ((graph_saved(), "scripts", "card"), (graph_saved(), "timeline", "index")):
+            src, dst, pts = ends(block, a, b)
+            self.assertAlmostEqual(pts[0][1], src[1] + src[3], delta=0.5)
+            self.assertAlmostEqual(pts[-1][1], dst[1], delta=0.5)
+            # one straight drop, as long as the space between the boxes
+            self.assertLess(max(p[0] for p in pts) - min(p[0] for p in pts), 1.0, (a, b))
+            length = sum(math.hypot(p[0] - q[0], p[1] - q[1]) for p, q in zip(pts, pts[1:]))
+            self.assertAlmostEqual(length, dst[1] - src[1] - src[3], delta=1.0)
+        for b in ("worker", "done"):
+            src, dst, pts = ends(graph_before(), "reeve", b)
+            self.assertAlmostEqual(pts[0][1], src[1] + src[3], delta=0.5, msg=b)
+            self.assertTrue(src[0] < pts[0][0] < src[0] + src[2], b)
+            self.assertLess(max(p[0] for p in pts), src[0] + src[2], b)
+
+    def test_parallel_labelled_edges_stagger_their_labels(self):
+        # Edges side by side between the same two boxes run 12px apart, less
+        # than a label is tall: their labels have to stagger along the gap.
+        for pairs, tags in (([("a", "b")] * 3 + [("b", "a")], ["one", "two", "three", "back"]),
+                            ([("a", "b")] * 2 + [("b", "a")] * 2,
+                             ["asks", "answers", "sends jobs", "reports back"])):
+            block = graph_parallel(pairs, tags)
+            rounds = []
+            geometry = herald._graph_geometry
+
+            def count(ctx, bands):
+                if not ctx.get("draft"):
+                    rounds.append(ctx.get("rounds", 0))
+                return geometry(ctx, bands)
+
+            with unittest.mock.patch.object(herald, "_graph_geometry", count):
+                herald._graph_layout(block["nodes"], block["edges"])
+            # the gap widens once, by enough room for all of them
+            self.assertEqual(rounds, [0, 1], tags)
+            _, boxes, _, labels, _ = self.parse(block)
+            self.assertEqual(len(labels), 4)
+            for i, x in enumerate(labels):
+                for y in labels[i + 1:]:
+                    self.assertFalse(self.overlap(x, y), "%s: %s and %s" % (tags, x, y))
+                for r in boxes.values():
+                    self.assertFalse(self.overlap(x, r), tags)
 
     def test_a_label_hides_no_other_line(self):
         # A label's halo hides whatever line runs under it, which then looks
@@ -5110,6 +5191,31 @@ class GraphLayout(unittest.TestCase):
         svg = herald.render_graph(graph_block("Fits", nodes, [("a", "b")], tag="x" * 28))
         self.assertIn(">%s</text>" % ("x" * 28), svg)
         self.assertNotIn("<title>", svg)
+        self.assertNotIn("gfull", svg)
+
+    def test_a_cut_label_reads_whole_with_a_tap_in_the_expanded_view(self):
+        # No mouse, no tooltip: in the expanded view, the way to read a
+        # diagram on a phone, a tap on a cut label shows it whole, on top of
+        # the boxes.
+        long = "a rather long edge label that keeps on going for a bit"
+        nodes = [("a", "Alpha", ["one"]), ("b", "Beta", ["two"]), ("c", "Gamma", ["three"])]
+        block = graph_block("Long", nodes, [("a", "b"), ("b", "c")], tag=long)
+        svg, _, _, labels, (w, h) = self.parse(block)
+        self.assertEqual(re.findall(r'<g class="gcut" data-cut="(\d+)">', svg), ["0", "1"])
+        full = re.findall(r'<g class="gfull" data-cut="(\d+)"><rect class="gfull-bg" x="([\d.-]+)" '
+                          r'y="[\d.-]+" width="([\d.-]+)"[^>]*/><text class="gfull-text"[^>]*>([^<]*)</text></g>',
+                          svg)
+        self.assertEqual([f[0] for f in full], ["0", "1"])
+        for _, x, fw, text in full:
+            self.assertEqual(text, long)
+            self.assertGreaterEqual(float(x), 0.0)
+            self.assertLessEqual(float(x) + float(fw), w)
+        self.assertGreater(svg.index('class="gfull"'), svg.rindex('class="gnode"'))
+        self.assertEqual(svg.count("<title>%s</title>" % long), 2)
+        page = herald.build({"title": "T", "blocks": [block]})[0]
+        self.assertIn(".gfull { display: none; }", page)
+        self.assertIn("#graph-overlay .gfull.is-open { display: inline; }", page)
+        self.assertIn("closest('.gcut')", page)
 
     def test_edges_without_labels_and_odd_payloads_still_draw(self):
         cases = [
