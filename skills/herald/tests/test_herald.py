@@ -5076,6 +5076,44 @@ class GraphLayout(unittest.TestCase):
                 self.assertLessEqual(oy + max(over) * s, 380.0 - 36.0 + 0.1,
                                      "%s: lowest %.1f of %.1f" % (block["label"], max(over), h))
 
+    def test_nothing_is_drawn_where_the_hint_sits_on_a_narrow_card(self):
+        # A drawing fitted by height moves left as the card narrows, so its
+        # bottom-left box can reach the hint: keep 8px clear at every width.
+        def pairs(n, rows):
+            nodes = [("%s%d" % (c, i), "Box %s%d" % (c, i), ["row %d" % r for r in range(rows)])
+                     for i in range(n) for c in "ab"]
+            return graph_block("Pairs%d" % n, nodes, [("a%d" % i, "b%d" % i) for i in range(n)])
+
+        for block in [pairs(8, 3)] + [pairs(n, 2) for n in (4, 5, 6)]:
+            _, boxes, paths, labels, (w, h) = self.parse(block)
+            marks = [p for pts in paths for p in pts]
+            marks += [(r[0], r[1] + r[3]) for r in labels + list(boxes.values())]
+            for card in range(561, 781):
+                s = min(card / w, 380.0 / h)
+                ox, oy = (card - w * s) / 2, (380.0 - h * s) / 2
+                over = [y for x, y in marks if ox + x * s < 240.0]
+                if over:
+                    self.assertLessEqual(oy + max(over) * s, 380.0 - 36.0 + 0.1,
+                                         "%s at card %d" % (block["label"], card))
+
+    def test_a_wrapped_edge_that_skips_a_row_does_not_hook_round_its_source(self):
+        # Node 0 is alone in its column, the target is to its right but two
+        # rows down: it leaves from the bottom, not out of the right side and
+        # back under itself to the margin.
+        nodes = [("n%d" % i, "Node %d" % i, ["does thing %d" % i]) for i in range(12)]
+        pairs = [("n%d" % i, "n%d" % (i + 1)) for i in range(11)]
+        pairs += [("n0", "n5"), ("n0", "n8"), ("n0", "n11")]
+        block = graph_block("Fanwrap", nodes, pairs)
+        for i, e in enumerate(block["edges"]):
+            if e["to"] in ("n5", "n8", "n11") and e["from"] == "n0":
+                e["label"] = "jump %s" % e["to"][1:]
+        _, boxes, paths, _, _ = self.parse(block)
+        k = [(e["from"], e["to"]) for e in block["edges"]].index(("n0", "n11"))
+        src = boxes["n0"]
+        self.assertAlmostEqual(paths[k][0][1], src[1] + src[3], delta=0.5)
+        self.assertLess(paths[k][1][0], src[0] + src[2])
+        self.assertGreater(paths[k][1][1], src[1] + src[3])
+
     def test_the_hint_band_is_kept_only_where_the_hint_is(self):
         # A narrow, tall drawing is centred well clear of the hint, so it
         # keeps the ordinary foot and the fit that goes with it.

@@ -829,6 +829,7 @@ GRAPH_GROUPS = 6
 GRAPH_CHAR = 6.7         # one character of an edge label, 11px monospace
 GRAPH_LABEL_H = 16.0
 GRAPH_LABEL_MAX = 28     # characters of an edge label shown; the rest in its tooltip
+GRAPH_CARD_MIN = 561.0      # the narrowest desktop card the view is shown in
 GRAPH_FIT = (780.0, 380.0)   # the card's view, which a wrap tries to fill
 GRAPH_WRAP_COLS = 5      # more columns than this, or wider than
 GRAPH_WRAP_RATIO = 2.5   # this times the height, and rows are tried
@@ -1291,7 +1292,7 @@ def _graph_geometry(ctx, bands):
     for s, (u, v, _, _) in enumerate(segs):
         if same(u, v):
             continue
-        if span(v)[0] < span(u)[1] and alone(u, True):
+        if (span(v)[0] < span(u)[1] or band_of[lay[v]] - band_of[lay[u]] > 1) and alone(u, True):
             down.add(s)
         if alone(v, False):
             top_in.add(s)
@@ -1589,14 +1590,20 @@ def _graph_geometry(ctx, bands):
     # whatever the card's width, and that is solved for the hint's band.
     bottom = max(ys)
     foot = GRAPH_PAD_FOOT
-    scale = min(GRAPH_FIT[0] / width, GRAPH_FIT[1] / (bottom + foot))
-    ox = (GRAPH_FIT[0] - width * scale) / 2.0
-    oy = (GRAPH_FIT[1] - (bottom + foot) * scale) / 2.0
     marks = [(b[0], b[1] + b[3]) for b in kept]
     marks += [(r["label"][0], r["label"][1] + r["label"][3]) for r in routes if r["label"]]
     marks += [p for pts in lines for p in pts]
-    if any(ox + x * scale < GRAPH_HINT_W and oy + y * scale > GRAPH_FIT[1] - GRAPH_HINT
-           for x, y in marks):
+    # The drawing sits centred in the card, so a narrower card moves it left
+    # when it is fitted by height: test the widest and the narrowest desktop
+    # card, the two ends of how far left it can sit.
+    hit = False
+    for card in (GRAPH_FIT[0], GRAPH_CARD_MIN):
+        scale = min(card / width, GRAPH_FIT[1] / (bottom + foot))
+        ox = (card - width * scale) / 2.0
+        oy = (GRAPH_FIT[1] - (bottom + foot) * scale) / 2.0
+        hit = hit or any(ox + x * scale < GRAPH_HINT_W and oy + y * scale > GRAPH_FIT[1] - GRAPH_HINT
+                         for x, y in marks)
+    if hit:
         foot = max(GRAPH_PAD_FOOT, GRAPH_HINT * bottom / (GRAPH_FIT[1] - GRAPH_HINT))
     # How far each edge goes for the shortest way it could go clear of the
     # boxes, to score a wrap. Inside a row that is straight across the gaps
