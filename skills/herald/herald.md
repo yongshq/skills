@@ -278,7 +278,10 @@ On WSL the page opens in Windows Chrome, into the debug profile
 (`HERALD_PROFILE_DIR`, else `%USERPROFILE%\ChromeDebug`) when the debug Chrome
 is listening on its port, so agents can see it. A Windows browser other than
 `chrome.exe` (a pick, config.json or HERALD_BROWSER) opens without the debug
-profile, so agents watching the debug port do not see it. On plain Linux, Chrome or
+profile, so agents watching the debug port do not see it. After a Linux-side
+pick is skipped, herald opens no Linux browser: only a config.json `.exe` or
+Windows Chrome, else `--open` uses the default handler (`wslview`, else
+`xdg-open`) and `--open-url` opens nothing. On plain Linux, Chrome or
 Chromium, else `xdg-open`.
 
 Before opening, `--open` asks the debug browser for its tabs through its

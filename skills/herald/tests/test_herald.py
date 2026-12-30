@@ -2351,6 +2351,58 @@ class MacBrowser(unittest.TestCase):
         self.reeve_pick(exe)
         self.assertEqual(quiet(herald.resolve_browser)[::2], ((exe, why), ""))
 
+    def test_on_wsl_a_skipped_pick_never_opens_a_linux_browser(self):
+        herald.MAC, herald.WSL = False, True
+        linux = self.app("chrome")
+        self.reeve_pick(linux)
+        page = "/tmp/2026-12-30-abc-1077.html"
+        # No Windows browser and no config.json: the warning says so, and
+        # does not claim the system default as a browser.
+        herald.find_chrome = lambda: None
+        (route, _, err) = quiet(herald.resolve_browser)
+        self.assertEqual(route[0], None)
+        self.assertIn("no Windows browser was found", err)
+        self.assertNotIn("using the system default", err)
+        # Only Linux Chrome on PATH (find_chrome's Linux fallback): not
+        # counted as Windows, and the warning names the fallback.
+        herald.find_chrome = lambda: "/usr/bin/google-chrome"
+        (route, _, err) = quiet(herald.resolve_browser)
+        self.assertEqual(route[0], None)
+        self.assertTrue(route[1].endswith("skipped on WSL"), route)
+        self.assertNotIn("/usr/bin/google-chrome", err)
+        for part in ("no Windows browser was found", "wslview", "--open-url opens nothing"):
+            self.assertIn(part, err)
+        calls = []
+        saved = herald.subprocess.Popen, herald.subprocess.run, herald.shutil.which
+        herald.subprocess.Popen = lambda cmd, **kw: calls.append(cmd)
+        herald.subprocess.run = lambda cmd, **kw: calls.append(cmd)
+        herald.shutil.which = lambda name: name if name == "wslview" else None
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                opened = herald.launch(page, page, lambda: False, route=route)
+                refused = herald.launch(page, page, lambda: False, default=False, route=route)
+        finally:
+            herald.subprocess.Popen, herald.subprocess.run, herald.shutil.which = saved
+        self.assertEqual(opened, ("wslview", "default"))
+        self.assertEqual(refused, (None, None))
+        self.assertEqual(calls, [["wslview", page]])
+        # config.json "firefox" is not a Windows browser either: not used,
+        # and the warning says so.
+        self.config('{"browser": "firefox"}')
+        (route, _, err) = quiet(herald.resolve_browser)
+        self.assertEqual(route, (None, herald.WSL_SKIPPED_PICK % linux))
+        self.assertIn('"browser" (firefox) in %s is not a Windows .exe, not used'
+                      % herald.CONFIG_FILE, err)
+        self.assertIn("no Windows browser was found", err)
+        self.assertEqual(err.count("\n"), 1, err)
+        # ... and with Windows Chrome there, that is the browser used.
+        chrome = "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe"
+        herald.find_chrome = lambda: chrome
+        (route, _, err) = quiet(herald.resolve_browser)
+        self.assertEqual(route, (None, herald.WSL_SKIPPED_PICK % linux))
+        self.assertIn("herald opens pages in Windows, using %s" % chrome, err)
+        self.assertIn("(firefox)", err)
+
     def test_off_macos_the_reeve_pick_is_the_command(self):
         exe = self.app("chromium")
         self.reeve_pick(exe)
@@ -3448,6 +3500,27 @@ class DevServerOpen(unittest.TestCase):
         self.assertIn("tried the Windows browser /mnt/c/Edge/msedge.exe", text)
         self.assertIn('`reeve-browser choose "<path to a Windows .exe', text)
         self.assertNotIn("without a reeve pick", text)
+
+    def test_wsl_failure_text_when_no_windows_browser_was_found(self):
+        # A Linux pick skipped, no Windows .exe (only Linux Chrome on PATH):
+        # nothing is opened and the text does not claim a browser was tried.
+        herald.MAC = False
+        herald.WSL = True
+        herald.find_chrome = lambda: "/usr/bin/google-chrome"
+        saved = herald.reeve_browser, herald.configured_browser
+        herald.reeve_browser = lambda: "/usr/bin/google-chrome"
+        herald.configured_browser = lambda: None
+        try:
+            failed, _ = self.open()
+        finally:
+            herald.reeve_browser, herald.configured_browser = saved
+            herald.WSL = False
+        text = str(failed)
+        self.assertIsInstance(failed, SystemExit)
+        self.assertIn("is a Linux browser, skipped on WSL): no Windows browser was found;", text)
+        self.assertNotIn("tried the Windows browser", text)
+        self.assertNotIn("none found", text)
+        self.assertEqual(self.calls, [])
 
     def test_never_the_system_default(self):
         # The chosen app fails: no plain `open` after it.

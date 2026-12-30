@@ -103,9 +103,12 @@ Under WSL, pages open in Windows Chrome, in the debug profile when the
 debug Chrome is listening. Off macOS the same order holds, and a reeve
 household's browser pick is used as the browser command. Under WSL only a
 Windows `.exe` pick is followed: a Linux-side pick is warned about and
-skipped, so pages keep opening in Windows. A Windows browser other than
-`chrome.exe` (a pick, config.json or HERALD_BROWSER) opens without the debug
-profile, so agents watching the debug port do not see it. `--which-browser` prints the
+skipped, and herald then opens no Linux browser at all. Pages keep opening
+in Windows, in a config.json `.exe` or Windows Chrome; with neither,
+`--open` and render use the default handler (`wslview`, else `xdg-open`)
+and `--open-url` opens nothing. A Windows browser other than `chrome.exe`
+(a pick, config.json or HERALD_BROWSER) opens without the debug profile, so
+agents watching the debug port do not see it. `--which-browser` prints the
 choice and why, and whether the debug port answers.
 
 ## How it works

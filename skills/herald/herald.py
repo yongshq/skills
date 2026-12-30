@@ -3022,15 +3022,23 @@ def resolve_browser():
     configured = configured_browser()
     skipped = None
     if picked and WSL and not picked.lower().endswith(".exe"):
+        # Skipped means no Linux browser at all: only a .exe counts as the
+        # Windows browser, so a config.json command such as "firefox" and
+        # find_chrome's Linux fallbacks are passed over here.
         skipped = picked
-        windows = configured or find_chrome()
+        unused = ""
+        if configured and not is_exe(configured):
+            unused = ' ("browser" (%s) in %s is not a Windows .exe, not used)' % (
+                configured, CONFIG_FILE)
+            configured = None
+        windows = configured or fallback_chrome(WSL_SKIPPED_PICK % skipped)
         if windows:
-            warn("reeve's pick is a Linux browser (%s); herald opens pages in Windows, using %s"
-                 % (picked, windows))
+            warn("reeve's pick is a Linux browser (%s); herald opens pages in Windows, using "
+                 "%s%s" % (picked, windows, unused))
         else:
-            warn("reeve's pick is a Linux browser (%s) and no Windows browser was found: "
-                 "--open and render fall back to the system default handler, --open-url "
-                 "opens nothing" % picked)
+            warn("reeve's pick is a Linux browser (%s) and no Windows browser was found%s: "
+                 "--open and render fall back to the default handler (wslview, else xdg-open), "
+                 "never a Linux browser command; --open-url opens nothing" % (picked, unused))
         picked = None
     if picked:
         if configured and not same_browser(configured, picked):
@@ -3073,6 +3081,21 @@ def find_chrome():
         if found:
             return found
     return None
+
+
+def is_exe(browser):
+    """Whether a browser command is a Windows .exe (the WSL side of it)."""
+    return browser.lower().endswith(".exe")
+
+
+def fallback_chrome(why):
+    """find_chrome for a route resolve_browser gave no browser: after a
+    Linux pick was skipped on WSL, only a Windows .exe, never its Linux
+    fallbacks (google-chrome, chromium on PATH), else None."""
+    found = find_chrome()
+    if found and why.endswith("skipped on WSL") and not is_exe(found):
+        return None
+    return found
 
 
 def file_url(path):
@@ -3521,7 +3544,7 @@ def launch(url, target, seen, default=True, route=None):
                 continue
         return None, None
 
-    chrome = browser or find_chrome()
+    chrome = browser or fallback_chrome(why)
     if chrome:
         # The debug profile is a Chrome user-data-dir: only chrome.exe gets
         # it. Any other browser (msedge.exe, a Linux command) opens bare and
@@ -3654,13 +3677,15 @@ def open_url(url, group=None):
                      "HERALD_BROWSER=%s failed; unset it or change it. Never the system default."
                      % (url, browser))
         if why.endswith("skipped on WSL"):
-            sys.exit("herald: could not open %s in the herald browser (%s): herald tried the "
-                     "Windows browser %s instead; never the system default. Change the household "
-                     "browser pick to a Windows .exe with `reeve-browser choose \"<path to a "
-                     "Windows .exe, e.g. /mnt/c/Program Files/Google/Chrome/Application/"
-                     "chrome.exe>\"` (a name would resolve to a Linux path on WSL); "
-                     "HERALD_BROWSER=<name> overrides it for one run."
-                     % (url, why, browser or find_chrome() or "(none found)"))
+            windows = browser or fallback_chrome(why)
+            tried = ("herald tried the Windows browser %s instead" % windows if windows
+                     else "no Windows browser was found")
+            sys.exit("herald: could not open %s in the herald browser (%s): %s; never the "
+                     "system default. Change the household browser pick to a Windows .exe with "
+                     "`reeve-browser choose \"<path to a Windows .exe, e.g. /mnt/c/Program Files/"
+                     "Google/Chrome/Application/chrome.exe>\"` (a name would resolve to a Linux "
+                     "path on WSL); HERALD_BROWSER=<name> overrides it for one run."
+                     % (url, why, tried))
         if why.startswith("the reeve browser pick"):
             fix = "Change the household browser pick with `reeve-browser choose <name>`"
         else:
@@ -3745,7 +3770,7 @@ def install_extension(dest=None):
 def which_browser():
     browser, why = resolve_browser()
     if browser is None and not MAC:
-        browser = find_chrome()
+        browser = fallback_chrome(why)
     print("browser: %s (%s)" % (browser or "the system default", why))
     if uses_debug_edge(browser, why):
         print("profile: the debug profile only (%s); %s runs before every open, starts it "
