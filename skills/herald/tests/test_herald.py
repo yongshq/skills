@@ -1776,6 +1776,9 @@ class TabCheck(unittest.TestCase):
         self.dir = tempfile.mkdtemp(prefix="herald-tab-")
         self.page = os.path.join(self.dir, "2026-10-05-abc-1077.html")
         self.url = herald.file_url(self.page)
+        # Any route but the debug Edge Dev, whatever this machine has
+        # installed; the tests for that route say so.
+        self.route, self.port_up = ("Google Chrome", "installed"), False
 
     def tearDown(self):
         shutil.rmtree(self.dir)
@@ -1816,7 +1819,11 @@ class TabCheck(unittest.TestCase):
         opened, asked, raised = [], [], []
         argv = ["herald.py", notes, "--out", self.page, "--force-open" if force else "--open"]
         out, err = io.StringIO(), io.StringIO()
-        saved = (herald.debug_targets, herald.open_in_browser, herald.prune, herald.activate, sys.argv)
+        saved = (herald.debug_targets, herald.open_in_browser, herald.prune, herald.activate, sys.argv,
+                 herald.resolve_browser, herald.debug_port_up, herald.MAC)
+        herald.resolve_browser = lambda: self.route
+        herald.debug_port_up = lambda: self.port_up
+        herald.MAC = True
         herald.debug_targets = lambda: asked.append(True) or targets
         herald.open_in_browser = lambda path: (opened.append(path) or "browser", "debug")
         herald.prune = lambda: None
@@ -1827,7 +1834,7 @@ class TabCheck(unittest.TestCase):
                 herald.main()
         finally:
             (herald.debug_targets, herald.open_in_browser, herald.prune, herald.activate,
-             sys.argv) = saved
+             sys.argv, herald.resolve_browser, herald.debug_port_up, herald.MAC) = saved
         self.asked, self.raised = bool(asked), raised
         with open(state_path, encoding="utf-8") as fh:
             self.state = json.load(fh)
@@ -1872,6 +1879,29 @@ class TabCheck(unittest.TestCase):
                       "--force-open if it was closed." % (self.page, herald.DEBUG_PORT), out)
         self.assertEqual(out.count("cannot reach"), 1)
         self.assertEqual(err, "")
+
+    def test_unreachable_debug_edge_reopens_instead_of_trusting_state(self):
+        # Only the debug Edge Dev is opened into on this route, so its port
+        # refusing means the tab went with it: open again, state corrected.
+        self.route = ("Microsoft Edge Dev", "installed")
+        opened, out, _ = self.run_main(None, profile="debug")
+        self.assertEqual(opened, [self.page])
+        self.assertIn("the tab for %s was saved as open, but nothing answers on the debug port "
+                      "%s, so the debug Microsoft Edge Dev is not running; starting it and "
+                      "opening the page again" % (self.page, herald.DEBUG_PORT), out)
+        self.assertNotIn("trusting", out)
+        self.assertNotIn("was closed", out)
+        self.assertEqual((self.state["window_open"], self.state["profile"]), (True, "debug"))
+        # Its port answers but did not list its tabs in time (busy): trusted.
+        self.port_up = True
+        opened, out, _ = self.run_main(None, profile="debug")
+        self.assertEqual(opened, [])
+        self.assertIn("trusting the saved tab state", out)
+        # HERALD_BROWSER naming Edge Dev is another route: trusted as before.
+        self.route, self.port_up = ("Microsoft Edge Dev", "HERALD_BROWSER"), False
+        opened, out, _ = self.run_main(None, profile="debug")
+        self.assertEqual(opened, [])
+        self.assertIn("trusting the saved tab state", out)
 
     def test_unreachable_and_not_open_opens(self):
         opened, _, _ = self.run_main(None, believed=False)
@@ -2398,6 +2428,9 @@ class StubDebugEdge(BaseHTTPRequestHandler):
         elif self.path.startswith("/json/activate/"):
             self.server.activated.append(self.path.rsplit("/", 1)[1])
             self.reply(b"Target activated")
+        elif self.path == "/json/list":
+            self.reply(json.dumps([{"id": "N%d" % (i + 1), "type": "page", "url": url}
+                                   for i, url in enumerate(self.server.opened)]).encode())
         elif self.path.startswith("/json/new"):
             # Current Chromium refuses a new tab by GET.
             self.send_error(405)
@@ -2417,8 +2450,9 @@ class StubDebugEdge(BaseHTTPRequestHandler):
 
 
 class DebugEdge(unittest.TestCase):
-    """macOS with Edge Dev: only the debug profile. When the debug port does
-    not answer, edge-debug starts it first; the URL goes in through the port,
+    """macOS with Edge Dev: only the debug profile. edge-debug runs before
+    every open (it starts the debug Edge when the port does not answer and
+    refuses a port another browser holds); the URL goes in through the port,
     never by `open location`, so an everyday-profile Edge Dev is never started
     or used. No real browser: the port is a stub, edge-debug and ps are faked."""
 
@@ -2474,17 +2508,15 @@ class DebugEdge(unittest.TestCase):
         shutil.rmtree(self.dir)
 
     def fake_run(self, cmd, **kw):
-        """subprocess.run, faked: ps lists self.ps, edge-debug "starts" the
-        debug browser (the stub port comes up) and returns edge_debug_result.
-        Anything else is recorded and succeeds, so a stray osascript or
-        `open` shows in self.calls."""
+        """subprocess.run, faked: ps lists self.ps, edge-debug returns
+        edge_debug_result and, on exit 0, "starts" the debug browser (the stub
+        port comes up, or stays up). Anything else is recorded and succeeds,
+        so a stray osascript or `open` shows in self.calls."""
         self.calls.append(cmd)
         if cmd[0] == "ps":
             return subprocess.CompletedProcess(cmd, 0, stdout="\n".join(self.ps) + "\n", stderr="")
         if cmd[0] == self.edge_debug:
             self.envs.append(kw.get("env") or {})
-            # Edge must not be up yet when edge-debug runs: it is the one starting it.
-            self.assertFalse(self.server.up, "edge-debug ran with the port already up")
             if isinstance(self.edge_debug_result, Exception):
                 raise self.edge_debug_result
             code, out, err = self.edge_debug_result
@@ -2524,13 +2556,41 @@ class DebugEdge(unittest.TestCase):
         self.assertEqual(self.envs[0]["EDGE_DEBUG_PROFILE"], herald.EDGE_DEBUG_PROFILE)
         self.assert_never_plain_edge_dev()
 
-    def test_port_up_launches_nothing(self):
+    def test_port_up_still_runs_edge_debug_then_delivers(self):
+        # Its own instance is up: edge-debug says so (exit 0), the page goes in.
         self.server.up = True
+        self.edge_debug_result = (0, "debug Edge already running on 127.0.0.1:9222", "")
         result, _, _ = self.open_page()
         self.assertEqual(result, ("Microsoft Edge Dev (debug profile, port %s)" % herald.DEBUG_PORT,
                                   "debug"))
-        self.assertEqual(self.ran(self.edge_debug), [])
+        self.assertEqual(len(self.ran(self.edge_debug)), 1)
+        self.assertEqual(self.envs[0]["EDGE_DEBUG_PORT"], herald.DEBUG_PORT)
+        self.assertEqual(self.envs[0]["EDGE_DEBUG_PROFILE"], herald.EDGE_DEBUG_PROFILE)
         self.assertEqual(self.server.opened, [self.MARKED])
+        self.assertEqual(self.server.activated, ["N1"])
+        self.assert_never_plain_edge_dev()
+
+    def test_port_held_by_another_browser_stops_and_opens_nothing(self):
+        # Something answers on the port, but it is not the debug Edge: edge-debug
+        # refuses, and herald neither opens the tab there nor anywhere else.
+        self.server.up = True
+        self.edge_debug_result = (1, "", "port 9222 is held by another browser, not the debug "
+                                         "profile; set EDGE_DEBUG_PORT\n")
+        failed, out, _ = self.open_page()
+        self.assertIsInstance(failed, SystemExit)
+        self.assertIn("/fake/bin/edge-debug failed (exit 1): port 9222 is held by another browser, "
+                      "not the debug profile", str(failed))
+        self.assertIn("Not opened anywhere else", str(failed))
+        self.assertNotIn("opened in", out)
+        self.assertEqual((self.server.opened, self.server.activated), ([], []))
+        self.assert_never_plain_edge_dev()
+        # Missing edge-debug with the port up: the same stop, nothing opened.
+        self.calls.clear()
+        self.edge_debug = None
+        failed, _, _ = self.open_page()
+        self.assertIsInstance(failed, SystemExit)
+        self.assertIn("edge-debug is not on PATH or in ~/.local/bin", str(failed))
+        self.assertEqual(self.server.opened, [])
         self.assert_never_plain_edge_dev()
 
     def test_edge_debug_failing_stops_with_its_reason_and_opens_nothing(self):
@@ -2590,7 +2650,7 @@ class DebugEdge(unittest.TestCase):
             # Its own port, never the everyday app, and nothing quit.
             self.assertEqual(self.server.opened, [self.MARKED])
             self.assert_never_plain_edge_dev()
-            self.assertEqual(len(self.ran(self.edge_debug)), 0 if up else 1)
+            self.assertEqual(len(self.ran(self.edge_debug)), 1)
 
     def test_everyday_edge_dev_reads_main_processes_off_the_debug_profile(self):
         profile = herald.EDGE_DEBUG_PROFILE
@@ -2604,6 +2664,70 @@ class DebugEdge(unittest.TestCase):
         self.assertEqual(herald.everyday_edge_dev(), ["501", "602", "603"])
         self.ps = [self.DEBUG_PROC % profile]
         self.assertEqual(herald.everyday_edge_dev(), [])
+
+    def test_a_trailing_slash_profile_is_normalised_for_ps_and_edge_debug(self):
+        raw = os.path.join(self.dir, "edge profile") + "/"
+        self.assertEqual(herald.debug_edge_profile(raw), raw.rstrip("/"))
+        self.assertEqual(herald.debug_edge_profile("~/.edge-debug-profile/"),
+                         os.path.expanduser("~/.edge-debug-profile"))
+        saved = herald.EDGE_DEBUG_PROFILE
+        herald.EDGE_DEBUG_PROFILE = herald.debug_edge_profile(raw)
+        try:
+            # The debug Edge as edge-debug starts it, with the value herald gave.
+            self.ps = [self.DEBUG_PROC % herald.EDGE_DEBUG_PROFILE, self.HELPER_PROC]
+            self.assertEqual(herald.everyday_edge_dev(), [])
+            result, _, _ = self.open_page()
+            self.assertNotIn("everyday", result[0])
+            self.assertEqual(self.envs[0]["EDGE_DEBUG_PROFILE"], raw.rstrip("/"))
+            self.assertEqual(self.server.opened, [self.MARKED])
+        finally:
+            herald.EDGE_DEBUG_PROFILE = saved
+
+    def write_notes(self):
+        notes = os.path.join(self.dir, "plan.md")
+        with open(notes, "w", encoding="utf-8") as fh:
+            fh.write("# Plan\n\n## 2026-12-29 Start\n\nx\n")
+        return notes, os.path.join(self.dir, "plan.html")
+
+    def herald_open(self, notes, page):
+        """herald.py notes --open --out page: its stdout, or SystemExit."""
+        saved = herald.prune, sys.argv
+        herald.prune = lambda: None
+        sys.argv = ["herald.py", notes, "--out", page, "--open"]
+        try:
+            _, out, _ = quiet(herald.main)
+        finally:
+            herald.prune, sys.argv = saved
+        return out
+
+    def test_saved_tab_state_with_the_port_down_starts_edge_debug_and_reopens(self):
+        notes, page = self.write_notes()
+        marked = herald.file_url(page) + "#herald"
+        state_path = os.path.join(self.dir, ".herald", "plan.state.json")
+        self.herald_open(notes, page)
+        self.assertEqual(self.server.opened, [marked])
+        self.assertTrue(herald.read_state(state_path)["window_open"])
+        # The port answers and lists the tab: brought forward, no new tab, no launch.
+        self.calls.clear()
+        out = self.herald_open(notes, page)
+        self.assertIn("tab already open for", out)
+        self.assertEqual(self.server.opened, [marked])
+        self.assertEqual(self.ran(self.edge_debug), [])
+        # The user quit the debug Edge: the saved state is not trusted.
+        self.server.up = False
+        self.calls.clear()
+        out = self.herald_open(notes, page)
+        self.assertIn("nothing answers on the debug port %s, so the debug Microsoft Edge Dev is "
+                      "not running; starting it and opening the page again" % herald.DEBUG_PORT, out)
+        self.assertNotIn("trusting", out)
+        self.assertNotIn("was closed", out)
+        self.assertEqual(len(self.ran(self.edge_debug)), 1)
+        self.assertEqual(self.server.opened, [marked, marked])
+        self.assertIn("herald: opened in Microsoft Edge Dev (debug profile, port %s, started with "
+                      "edge-debug)" % herald.DEBUG_PORT, out)
+        state = herald.read_state(state_path)
+        self.assertEqual((state["window_open"], state["profile"]), (True, "debug"))
+        self.assert_never_plain_edge_dev()
 
     def test_a_dev_server_goes_to_the_debug_edge_with_its_group_marker(self):
         _, out, _ = quiet(herald.open_url, "http://localhost:5173/#/ledger", "Chamberlain")
@@ -2658,8 +2782,14 @@ class DebugEdge(unittest.TestCase):
     def test_which_browser_says_the_debug_profile(self):
         _, out, _ = quiet(herald.which_browser)
         self.assertIn("browser: Microsoft Edge Dev", out)
-        self.assertIn("profile: the debug profile only (%s), started with /fake/bin/edge-debug"
-                      % herald.EDGE_DEBUG_PROFILE, out)
+        self.assertIn("profile: the debug profile only (%s); /fake/bin/edge-debug runs before every "
+                      "open, starts it when the debug port does not answer and refuses a port "
+                      "another browser holds" % herald.EDGE_DEBUG_PROFILE, out)
+        self.edge_debug = None
+        _, out, _ = quiet(herald.which_browser)
+        self.assertIn("; edge-debug (not installed) runs before every open, starts it when the "
+                      "debug port does not answer", out)
+        self.assertNotIn("not installed when", out)
 
 
 class WslBrowser(unittest.TestCase):

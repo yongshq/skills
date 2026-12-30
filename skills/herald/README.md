@@ -67,18 +67,24 @@ and then a file URL loses its marker and the tab opens ungrouped.
 
 `Microsoft Edge Dev` (picked by step 2 or 3, not by `HERALD_BROWSER`) is the
 exception: it is used on its debug profile only, never its everyday one, and
-never by `open location`, which cannot pick a profile. When nothing answers on
-the debug port, herald first runs the user's `edge-debug` launcher (on `PATH`,
-else `~/.local/bin/edge-debug`), which starts Edge Dev on
-`EDGE_DEBUG_PROFILE` (default `~/.edge-debug-profile`) with the DevTools port
-open and waits for it; herald passes it `EDGE_DEBUG_PORT` set to its own port.
-The URL then goes in through that port as a new tab (`PUT
+never by `open location`, which cannot pick a profile. Every open first runs
+the user's `edge-debug` launcher (on `PATH`, else `~/.local/bin/edge-debug`),
+port up or not: it starts Edge Dev on `EDGE_DEBUG_PROFILE` (default
+`~/.edge-debug-profile`) with the DevTools port open and waits for it, does
+nothing when its own instance is already up, and exits 1 when another browser
+holds the port. herald passes it `EDGE_DEBUG_PORT` set to its own port and the
+profile path normalised (`~` expanded, absolute, no trailing slash), the same
+path it looks for in `ps`. Only after `edge-debug` succeeds does
+the URL go in through that port as a new tab (`PUT
 /json/new?<url>`, the URL percent-encoded whole, so `#herald` and
 `?herald-group=` arrive intact and the extension groups the tab), and the tab
 is brought forward. An everyday-profile Edge Dev that is running is left alone
 (never quit, never opened into) and the `opened in` line says so. If
 `edge-debug` is missing or fails, or the port refuses the tab, herald stops
-with the reason: no plain Edge Dev launch and no other browser.
+with the reason: no plain Edge Dev launch and no other browser. When a page's
+saved state says its tab is open but the debug port does not answer, the debug
+Edge Dev has quit and the tab with it, so `--open` runs `edge-debug`, opens the
+page again and corrects the state, instead of trusting it as other routes do.
 
 Under WSL, pages open in Windows Chrome, in the debug profile when the
 debug Chrome is listening. `--which-browser` prints the choice and why, and
