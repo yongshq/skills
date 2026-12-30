@@ -2902,7 +2902,8 @@ def prune():
 # user's `edge-debug` launcher when its debug port (9222) does not answer, and
 # handed each URL through that port, never by AppleScript. Else Microsoft Edge,
 # else the system default. The system default browser is never changed: the
-# app is named on every open.
+# app is named on every open. HERALD_BROWSER, then "browser" in config.json,
+# then a reeve household's browser pick come before all of these.
 #
 # WSL: Windows Chrome, as chrome.exe, into the debug profile when the debug
 # Chrome is listening on its port (9223), so agents can see the page.
@@ -2943,6 +2944,58 @@ def configured_browser():
     return browser.strip()
 
 
+# A reeve household keeps one browser pick per machine, for every tool on it:
+# REEVE_BROWSER_FILE holds one line, the browser's absolute executable path,
+# and exists only while a browser is picked. herald follows it after its own
+# settings. On macOS the path maps to the .app bundle that holds it, opened by
+# name as any other app (so an Edge Dev pick takes the debug profile route);
+# elsewhere the path is the browser command.
+REEVE_HOME = os.path.abspath(os.path.expanduser(os.environ.get("REEVE_HOME") or "~/.reeve"))
+REEVE_BROWSER_FILE = os.path.join(REEVE_HOME, "config", "browser-chrome")
+
+
+def mac_app_of(path):
+    """The .app bundle holding an executable path (the outermost, so a
+    helper inside an app maps to the app itself), or None."""
+    parts = path.split("/")
+    for i, part in enumerate(parts):
+        if part.endswith(".app"):
+            return "/".join(parts[:i + 1])
+    return None
+
+
+def reeve_browser():
+    """The browser a reeve household picked, as resolve_browser names one (an
+    app name on macOS, a command elsewhere), or None. No file is normal; a
+    file that cannot be read, is empty, or names a path that is not absolute
+    or not there is warned about and ignored."""
+    try:
+        with open(REEVE_BROWSER_FILE, encoding="utf-8") as fh:
+            path = fh.read().strip()
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        warn("ignoring %s: could not read it (%s)" % (REEVE_BROWSER_FILE, e))
+        return None
+    problem = None
+    if not path:
+        problem = "it is empty"
+    elif not os.path.isabs(path):
+        problem = "%s is not an absolute path" % path
+    elif not os.path.exists(path):
+        problem = "%s does not exist" % path
+    elif MAC:
+        app = mac_app_of(path)
+        if not app or not os.path.isdir(app):
+            problem = "%s is not inside a .app bundle" % path
+        else:
+            return os.path.basename(app)[:-len(".app")]
+    if problem:
+        warn("ignoring %s: %s" % (REEVE_BROWSER_FILE, problem))
+        return None
+    return path
+
+
 def resolve_browser():
     """(browser, why). browser is an app name on macOS and a command
     elsewhere; None means the platform default (on macOS the system default
@@ -2952,6 +3005,9 @@ def resolve_browser():
     configured = configured_browser()
     if configured:
         return configured, CONFIG_FILE
+    picked = reeve_browser()
+    if picked:
+        return picked, "the reeve browser pick in %s" % REEVE_BROWSER_FILE
     if MAC:
         for name in MAC_BROWSERS:
             for folder in ("/Applications", os.path.expanduser("~/Applications")):
@@ -2959,7 +3015,7 @@ def resolve_browser():
                 if os.path.isdir(app):
                     return name, "%s is installed" % app
         return None, "neither %s is installed" % " nor ".join(MAC_BROWSERS)
-    return None, "no HERALD_BROWSER or config browser set"
+    return None, "no HERALD_BROWSER, config browser or reeve browser pick set"
 
 
 CHROME_PATHS = (

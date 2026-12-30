@@ -41,6 +41,7 @@ Environment:
 | `HERALD_BROWSER` | see below | macOS: the app to open pages with (an AppleScript `open location`). Elsewhere: a browser command. |
 | `HERALD_DEBUG_PORT` | `9222` on macOS, `9223` under WSL | DevTools port of the debug browser, asked for its tabs before opening; on macOS with Edge Dev, also the port `edge-debug` is told to open and the one every page goes in through. |
 | `EDGE_DEBUG_PROFILE` | `~/.edge-debug-profile` | macOS with Edge Dev: the debug profile folder, the only one herald uses. |
+| `REEVE_HOME` | `~/.reeve` | Where a reeve household keeps its browser pick (`config/browser-chrome`), followed after herald's own settings. |
 | `HERALD_PROFILE_DIR` | `%USERPROFILE%\ChromeDebug` | WSL only: the debug Chrome's profile folder. |
 | `HERALD_TICKET_URL` | unset | Browse URL a ticket key in a page title is appended to, e.g. `https://example.atlassian.net/browse/`. Unset: no link. |
 
@@ -50,7 +51,13 @@ Browser choice on macOS, first match wins:
 2. `"browser"` in `$HERALD_HOME/config.json`, for example
    `{"browser": "Microsoft Edge Dev"}`. A file that is not valid JSON is warned
    about and ignored.
-3. `Microsoft Edge Dev` when `Microsoft Edge Dev.app` is in `/Applications` or
+3. A reeve household's browser pick, if one is recorded:
+   `$REEVE_HOME/config/browser-chrome` (default `~/.reeve`), one line holding
+   the browser's absolute executable path. The `.app` bundle that holds the
+   path is opened by name. No file is normal; a file that cannot be read, is
+   empty, or names a path that is not absolute, not there, or not inside a
+   `.app` is warned about and ignored.
+4. `Microsoft Edge Dev` when `Microsoft Edge Dev.app` is in `/Applications` or
    `~/Applications`, else `Microsoft Edge`, else the system default (below).
 
 The app is named on every open, so the system default browser is never
@@ -65,7 +72,7 @@ the id read from LaunchServices' https handler) so `#herald` survives; plain
 `open <url>` is the last resort, when no default is recorded or it refuses,
 and then a file URL loses its marker and the tab opens ungrouped.
 
-`Microsoft Edge Dev` (picked by step 2 or 3, not by `HERALD_BROWSER`) is the
+`Microsoft Edge Dev` (picked by step 2, 3 or 4, not by `HERALD_BROWSER`) is the
 exception: it is used on its debug profile only, never its everyday one, and
 never by `open location`, which cannot pick a profile. Every open first runs
 the user's `edge-debug` launcher (on `PATH`, else `~/.local/bin/edge-debug`),
@@ -90,7 +97,8 @@ Edge Dev has quit and the tab with it, so `--open` runs `edge-debug`, opens the
 page again and corrects the state, instead of trusting it as other routes do.
 
 Under WSL, pages open in Windows Chrome, in the debug profile when the
-debug Chrome is listening. `--which-browser` prints the choice and why, and
+debug Chrome is listening. Off macOS the same order holds, and a reeve
+household's browser pick is used as the browser command. `--which-browser` prints the choice and why, and
 whether the debug port answers.
 
 ## How it works
@@ -253,9 +261,12 @@ python3 -m unittest discover -s skills/herald/tests
 ```
 
 Standard library only. The headless timeline tests run when a Chromium browser
-is found (set `HERALD_TEST_BROWSER` to its binary, for example Edge's
-`/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge`) and skip
-otherwise; they use a throwaway profile. The extension trace
+is found: `HERALD_TEST_BROWSER` (its binary, for example Edge's
+`/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge`), else a reeve
+household's browser pick, if one is recorded and runnable, else a Chrome or
+Chromium install. They skip otherwise, and use a throwaway profile and no
+system keychain, whichever binary runs. The browser choice tests point
+`HERALD_HOME` and `REEVE_HOME` at temporary folders. The extension trace
 (`node skills/herald/tests/extension_trace.mjs`) runs with plain node and is
 skipped without it.
 

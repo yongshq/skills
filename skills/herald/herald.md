@@ -243,7 +243,12 @@ chosen app fails or none is installed) gets the same `open location`, told by
 the bundle id LaunchServices records for https; plain `open` is the last
 resort, and it loses the marker. Override the app with the `HERALD_BROWSER`
 environment variable, or `{"browser": "<app>"}` in
-`~/.herald/config.json` (the variable wins).
+`~/.herald/config.json` (the variable wins). With neither set, a reeve
+household's browser pick, if one is recorded, comes next, before Edge Dev and
+Edge: `$REEVE_HOME/config/browser-chrome` (default `~/.reeve`), one absolute
+executable path, opened as the `.app` that holds it (off macOS, as the browser
+command). A pick that cannot be used is warned about and skipped, never a
+failed render. `--which-browser` says which source won.
 
 `Microsoft Edge Dev` is the user's development browser, and herald uses it on
 its debug profile only, never its everyday one (unless `HERALD_BROWSER` names

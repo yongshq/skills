@@ -5,8 +5,9 @@ Run: python3 -m unittest discover -s skills/herald/tests -v
 
 Standard library only. The timeline itself is built in the browser: the
 headless tests at the bottom run it in a Chromium browser when one is found
-(HERALD_TEST_BROWSER, a Chrome or Chromium install, or Windows Chrome from
-WSL), and skip otherwise. The extension trace needs node, and skips without.
+(HERALD_TEST_BROWSER, a reeve household's browser pick, a Chrome or Chromium
+install, or Windows Chrome from WSL), and skip otherwise. The extension trace
+needs node, and skips without.
 """
 
 import contextlib
@@ -21,6 +22,7 @@ import os
 import plistlib
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import struct
@@ -40,10 +42,16 @@ SKILL = os.path.dirname(HERE)
 # A test run never writes the real home: HOME and HERALD_HOME point into a
 # scratch folder for the whole run. herald reads HERALD_HOME at import, so this
 # comes first, and every subprocess inherits it.
+# REEVE_HOME too, so no browser choice test ever sees the machine's own reeve
+# browser pick. Only the headless tests read that pick, from where it really
+# is, to choose the binary they run (headless_browser).
+REAL_REEVE_PICK = os.path.join(os.path.abspath(os.path.expanduser(
+    os.environ.get("REEVE_HOME") or "~/.reeve")), "config", "browser-chrome")
 SCRATCH_HOME = tempfile.mkdtemp(prefix="herald-test-home-")
-SAVED_ENV = {name: os.environ.get(name) for name in ("HOME", "HERALD_HOME")}
+SAVED_ENV = {name: os.environ.get(name) for name in ("HOME", "HERALD_HOME", "REEVE_HOME")}
 os.environ["HOME"] = SCRATCH_HOME
 os.environ["HERALD_HOME"] = os.path.join(SCRATCH_HOME, ".herald")
+os.environ["REEVE_HOME"] = os.path.join(SCRATCH_HOME, ".reeve")
 
 
 def tearDownModule():
@@ -2227,16 +2235,18 @@ class MacBrowser(unittest.TestCase):
         self.dir = tempfile.mkdtemp(prefix="herald-mac-")
         self.apps = set()
         self.saved = (herald.MAC, herald.CONFIG_FILE, herald.os.path.isdir, os.environ.get("HERALD_BROWSER"),
-                      herald.LAUNCH_SERVICES)
+                      herald.LAUNCH_SERVICES, herald.REEVE_BROWSER_FILE)
         isdir = os.path.isdir
         herald.MAC = True
         herald.CONFIG_FILE = os.path.join(self.dir, "config.json")
         herald.LAUNCH_SERVICES = os.path.join(self.dir, "launchservices.plist")  # none recorded
+        herald.REEVE_BROWSER_FILE = os.path.join(self.dir, "reeve", "config", "browser-chrome")
         herald.os.path.isdir = lambda p: p in self.apps or (not p.endswith(".app") and isdir(p))
         os.environ.pop("HERALD_BROWSER", None)
 
     def tearDown(self):
-        herald.MAC, herald.CONFIG_FILE, herald.os.path.isdir, browser, herald.LAUNCH_SERVICES = self.saved
+        (herald.MAC, herald.CONFIG_FILE, herald.os.path.isdir, browser, herald.LAUNCH_SERVICES,
+         herald.REEVE_BROWSER_FILE) = self.saved
         if browser is None:
             os.environ.pop("HERALD_BROWSER", None)
         else:
@@ -2246,6 +2256,95 @@ class MacBrowser(unittest.TestCase):
     def config(self, text):
         with open(herald.CONFIG_FILE, "w", encoding="utf-8") as fh:
             fh.write(text)
+
+    def reeve_pick(self, text):
+        os.makedirs(os.path.dirname(herald.REEVE_BROWSER_FILE), exist_ok=True)
+        with open(herald.REEVE_BROWSER_FILE, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def app(self, name):
+        """A stand-in app bundle under the test folder: its executable's path,
+        the .app counted as installed."""
+        bundle = os.path.join(self.dir, "Apps", name + ".app")
+        exe = os.path.join(bundle, "Contents", "MacOS", name)
+        os.makedirs(os.path.dirname(exe))
+        with open(exe, "w") as fh:
+            fh.write("")
+        self.apps.add(bundle)
+        return exe
+
+    def test_the_reeve_pick_beats_detection_and_loses_to_herald_settings(self):
+        self.apps = {"/Applications/Microsoft Edge Dev.app", "/Applications/Microsoft Edge.app"}
+        self.reeve_pick(self.app("Google Chrome") + "\n")
+        why = "the reeve browser pick in %s" % herald.REEVE_BROWSER_FILE
+        (browser, said), _, err = quiet(herald.resolve_browser)
+        self.assertEqual((browser, said), ("Google Chrome", why))
+        self.assertEqual(err, "")
+        self.config('{"browser": "Firefox"}')
+        self.assertEqual(herald.resolve_browser(), ("Firefox", herald.CONFIG_FILE))
+        os.environ["HERALD_BROWSER"] = "Safari"
+        self.assertEqual(herald.resolve_browser(), ("Safari", "HERALD_BROWSER"))
+
+    def test_off_macos_the_reeve_pick_is_the_command(self):
+        exe = self.app("chromium")
+        self.reeve_pick(exe)
+        herald.MAC = False
+        self.assertEqual(herald.resolve_browser(),
+                         (exe, "the reeve browser pick in %s" % herald.REEVE_BROWSER_FILE))
+
+    def test_a_missing_or_bad_reeve_pick_falls_through(self):
+        self.apps = {"/Applications/Microsoft Edge Dev.app"}
+        # No file: silent.
+        (browser, _), _, err = quiet(herald.resolve_browser)
+        self.assertEqual((browser, err), ("Microsoft Edge Dev", ""))
+        loose = os.path.join(self.dir, "loose-chrome")
+        with open(loose, "w") as fh:
+            fh.write("")
+        for text, said in (("", "it is empty"),
+                           ("\n  \n", "it is empty"),
+                           ("Applications/Google Chrome", "is not an absolute path"),
+                           ("/nowhere/Google Chrome.app/Contents/MacOS/Google Chrome",
+                            "does not exist"),
+                           (loose, "is not inside a .app bundle")):
+            self.reeve_pick(text)
+            (browser, _), _, err = quiet(herald.resolve_browser)
+            self.assertEqual(browser, "Microsoft Edge Dev", text)
+            self.assertIn("ignoring %s: " % herald.REEVE_BROWSER_FILE, err)
+            self.assertIn(said, err)
+            self.assertEqual(err.count("\n"), 1, err)
+        # Unreadable: a folder where the file should be, then bytes that are not text.
+        os.remove(herald.REEVE_BROWSER_FILE)
+        os.mkdir(herald.REEVE_BROWSER_FILE)
+        (browser, _), _, err = quiet(herald.resolve_browser)
+        self.assertEqual(browser, "Microsoft Edge Dev")
+        self.assertIn("could not read it", err)
+        os.rmdir(herald.REEVE_BROWSER_FILE)
+        with open(herald.REEVE_BROWSER_FILE, "wb") as fh:
+            fh.write(b"/\xff\xfe")
+        (browser, _), _, err = quiet(herald.resolve_browser)
+        self.assertEqual(browser, "Microsoft Edge Dev")
+        self.assertIn("could not read it", err)
+
+    def test_reeve_home_moves_the_pick(self):
+        # A fresh process, so REEVE_HOME is read as herald reads it at import.
+        reeve = os.path.join(self.dir, "elsewhere")
+        exe = self.app("Google Chrome") if sys.platform == "darwin" else self.app("chromium")
+        os.makedirs(os.path.join(reeve, "config"))
+        with open(os.path.join(reeve, "config", "browser-chrome"), "w") as fh:
+            fh.write(exe + "\n")
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        port = str(sock.getsockname()[1])
+        sock.close()  # a port nothing answers on, never the user's debug browser
+        env = dict(os.environ, HERALD_HOME=os.path.join(self.dir, "home"), REEVE_HOME=reeve,
+                   HERALD_DEBUG_PORT=port)
+        env.pop("HERALD_BROWSER", None)
+        res = subprocess.run([sys.executable, os.path.join(SKILL, "herald.py"), "--which-browser"],
+                             capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        name = "Google Chrome" if sys.platform == "darwin" else exe
+        self.assertIn("browser: %s (the reeve browser pick in %s)"
+                      % (name, os.path.join(reeve, "config", "browser-chrome")), res.stdout)
 
     def test_edge_dev_first_then_edge_then_the_default(self):
         self.apps = {"/Applications/Microsoft Edge Dev.app", "/Applications/Microsoft Edge.app"}
@@ -2843,6 +2942,33 @@ class DebugEdge(unittest.TestCase):
         self.apps = {"/Applications/Microsoft Edge Dev.app"}
         herald.MAC = False
         self.assertFalse(herald.uses_debug_edge(*herald.resolve_browser()))
+
+    def test_edge_dev_picked_by_reeve_takes_the_debug_route(self):
+        # Edge Dev named by the reeve pick, not installed where detection
+        # looks (only plain Edge is): the pick wins, and it is Edge Dev, so
+        # edge-debug runs and the page goes in through the port.
+        bundle = os.path.join(self.dir, "Microsoft Edge Dev.app")
+        exe = os.path.join(bundle, "Contents", "MacOS", "Microsoft Edge Dev")
+        os.makedirs(os.path.dirname(exe))
+        with open(exe, "w") as fh:
+            fh.write("")
+        self.apps = {bundle, "/Applications/Microsoft Edge.app"}
+        saved = herald.REEVE_BROWSER_FILE
+        herald.REEVE_BROWSER_FILE = os.path.join(self.dir, "browser-chrome")
+        try:
+            with open(herald.REEVE_BROWSER_FILE, "w") as fh:
+                fh.write(exe + "\n")
+            browser, why = herald.resolve_browser()
+            self.assertEqual(browser, "Microsoft Edge Dev")
+            self.assertTrue(herald.uses_debug_edge(browser, why))
+            result, _, _ = self.open_page()
+        finally:
+            herald.REEVE_BROWSER_FILE = saved
+        self.assertEqual(result, ("Microsoft Edge Dev (debug profile, port %s, started with "
+                                  "edge-debug)" % herald.DEBUG_PORT, "debug"))
+        self.assertEqual(len(self.ran(self.edge_debug)), 1)
+        self.assertEqual(self.server.opened, [self.MARKED])
+        self.assert_never_plain_edge_dev()
 
     def test_which_browser_says_the_debug_profile(self):
         _, out, _ = quiet(herald.which_browser)
@@ -3695,12 +3821,30 @@ class ExtensionTrace(unittest.TestCase):
         self.assertTrue(res.stdout.rstrip().endswith("ok"), res.stdout)
 
 
-def headless_browser():
+def reeve_test_browser(pick_file=None):
+    """The executable a reeve household picked (REAL_REEVE_PICK), when it is
+    an absolute path to a runnable file, else None. Read, never written."""
+    try:
+        with open(pick_file or REAL_REEVE_PICK, encoding="utf-8") as fh:
+            path = fh.read().strip()
+    except (OSError, ValueError):
+        return None
+    if os.path.isabs(path) and os.path.isfile(path) and os.access(path, os.X_OK):
+        return path
+    return None
+
+
+def headless_browser(pick_file=None):
     """A Chromium browser to run pages in headless, and whether it is Windows
-    Chrome reached from WSL (paths then go through wslpath). Its profile is a
-    throwaway folder, so it never touches a browser the user has open."""
+    Chrome reached from WSL (paths then go through wslpath): HERALD_TEST_BROWSER,
+    else a reeve household's browser pick, else one found installed. Its
+    profile is a throwaway folder, so it never touches a browser the user has
+    open."""
     if os.environ.get("HERALD_TEST_BROWSER"):
         return os.environ["HERALD_TEST_BROWSER"], False
+    picked = reeve_test_browser(pick_file)
+    if picked:
+        return picked, picked.lower().endswith(".exe") and bool(shutil.which("wslpath"))
     windows = next((p for p in herald.CHROME_PATHS if os.path.isfile(p)), None)
     if windows and shutil.which("wslpath"):
         return windows, True
@@ -3715,6 +3859,42 @@ def headless_browser():
 
 
 CHROME, ON_WINDOWS = headless_browser()
+
+
+class HeadlessBrowserChoice(unittest.TestCase):
+    """The headless tests' binary: HERALD_TEST_BROWSER, else the reeve pick
+    when it is a runnable file, else one found installed. Only temp files."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="herald-headless-")
+        self.pick = os.path.join(self.dir, "browser-chrome")
+        self.exe = os.path.join(self.dir, "chromium")
+        with open(self.exe, "w") as fh:
+            fh.write("#!/bin/sh\n")
+        os.chmod(self.exe, 0o755)
+        self.saved = os.environ.pop("HERALD_TEST_BROWSER", None)
+
+    def tearDown(self):
+        if self.saved is not None:
+            os.environ["HERALD_TEST_BROWSER"] = self.saved
+        shutil.rmtree(self.dir)
+
+    def write_pick(self, text):
+        with open(self.pick, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def test_the_variable_then_the_reeve_pick(self):
+        self.write_pick(self.exe + "\n")
+        self.assertEqual(headless_browser(self.pick), (self.exe, False))
+        os.environ["HERALD_TEST_BROWSER"] = "/custom/chrome"
+        self.assertEqual(headless_browser(self.pick), ("/custom/chrome", False))
+
+    def test_a_missing_or_bad_pick_falls_through_to_discovery(self):
+        found = headless_browser(os.path.join(self.dir, "none"))
+        os.chmod(self.exe, 0o644)
+        for text in ("", "chromium", os.path.join(self.dir, "gone"), self.exe):
+            self.write_pick(text)
+            self.assertEqual(headless_browser(self.pick), found, text)
 
 
 @unittest.skipUnless(CHROME, "no headless Chromium browser found; set HERALD_TEST_BROWSER")
