@@ -4754,5 +4754,228 @@ class GraphFooter(unittest.TestCase):
         self.assertIn('class="graph-hint"', page)
 
 
+def graph_block(label, nodes, pairs, tag="then"):
+    """A graph block from (id, title, rows) nodes and (from, to) pairs."""
+    return {"type": "graph", "label": label,
+            "nodes": [{"id": i, "title": t, "rows": r} for i, t, r in nodes],
+            "edges": [{"from": a, "to": b, "label": tag} for a, b in pairs]}
+
+
+def graph_chain(n):
+    return graph_block("Chain", [("n%d" % i, "Step %d" % i, ["does thing %d" % i]) for i in range(n)],
+                       [("n%d" % i, "n%d" % (i + 1)) for i in range(n - 1)])
+
+
+def graph_tree():
+    ids = ["root", "a", "b", "c", "a1", "a2", "b1", "c1", "c2", "c3"]
+    return graph_block("Tree", [(i, i.upper(), ["node " + i]) for i in ids],
+                       [("root", "a"), ("root", "b"), ("root", "c"), ("a", "a1"), ("a", "a2"),
+                        ("b", "b1"), ("c", "c1"), ("c", "c2"), ("c", "c3")], tag="has")
+
+
+def graph_diamond():
+    return graph_block("Diamond", [("in", "Input", ["a request"]), ("l", "Left path", ["fast check"]),
+                                   ("r", "Right path", ["slow check", "with a cache"]),
+                                   ("out", "Merge", ["one answer"])],
+                       [("in", "l"), ("in", "r"), ("l", "out"), ("r", "out"), ("in", "out")],
+                       tag="split")
+
+
+def graph_dense():
+    pairs = [(0, 1), (0, 2), (0, 3), (1, 4), (1, 5), (2, 5), (2, 6), (3, 6), (3, 7), (4, 8),
+             (5, 8), (5, 9), (6, 9), (6, 10), (7, 10), (7, 11), (8, 11), (0, 9), (1, 10), (2, 11),
+             (4, 9), (3, 5)]
+    return graph_block("Dense", [("d%d" % i, "Service %d" % i, ["port %d" % (8000 + i)])
+                                 for i in range(12)],
+                       [("d%d" % a, "d%d" % b) for a, b in pairs], tag="calls")
+
+
+def graph_before():
+    """The diagram from the report that started this: an edge ran under a box,
+    labels sat on lines and borders."""
+    return graph_block("Before", [
+        ("you", "You", ["ask for work"]),
+        ("reeve", "Reeve", ["sends jobs out", "remembers this", "conversation only"]),
+        ("worker", "Worker", ["builds, reviews,", "researches"]),
+        ("job", "Job folder", ["errands/<job>/", "instructions, status log,", "report",
+                               "kept forever, 1,506 of them"]),
+        ("copy", "Worker's local copy", ["screenshots, CSVs, pages", "saved here mostly"]),
+        ("cleanup", "Cleanup after landing", ["copy removed"]),
+        ("done", "Done this session list", ["lives in the chat", "gone when session ends"]),
+        ("recall", "Finding past work", ["must know the job name", "open folders one by one",
+                                         "no keywords, no timeline"])],
+        [("you", "reeve"), ("reeve", "worker"), ("reeve", "job"), ("worker", "job"),
+         ("worker", "copy"), ("copy", "cleanup"), ("reeve", "done"), ("job", "recall")],
+        tag="status + report")
+
+
+class GraphLayout(unittest.TestCase):
+    """Geometry of the computed layout, read back from the rendered SVG."""
+
+    FIXTURES = (graph_before, graph_tree, graph_diamond, lambda: graph_chain(10), graph_dense)
+    LABEL_H = 16.0
+
+    @staticmethod
+    def sample(d):
+        toks = re.findall(r"[MLCQ]|-?\d+(?:\.\d+)?", d)
+        pts, i, cmd, pen = [], 0, None, (0.0, 0.0)
+        while i < len(toks):
+            if toks[i] in "MLCQ":
+                cmd = toks[i]
+                i += 1
+                continue
+            take = {"M": 2, "L": 2, "C": 6, "Q": 4}[cmd]
+            v = [float(t) for t in toks[i:i + take]]
+            i += take
+            ctrl = [pen] + [(v[j], v[j + 1]) for j in range(0, take, 2)]
+            if cmd != "M":
+                for k in range(1, 41):
+                    t = k / 40.0
+                    pts_ = ctrl
+                    while len(pts_) > 1:  # de Casteljau, any degree
+                        pts_ = [(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+                                for a, b in zip(pts_, pts_[1:])]
+                    pts.append(pts_[0])
+            else:
+                pts.append(ctrl[-1])
+            pen = ctrl[-1]
+        return pts
+
+    def parse(self, block):
+        svg = herald.render_graph(block)
+        ids = [n["id"] for n in block["nodes"]]
+        boxes = [tuple(float(v) for v in m) for m in re.findall(
+            r'<rect class="gbody" x="([\d.-]+)" y="([\d.-]+)" width="([\d.-]+)" height="([\d.-]+)"',
+            svg)]
+        paths = [self.sample(d) for d in re.findall(r'<path class="gedge" d="([^"]+)"', svg)]
+        labels = [tuple(float(v) for v in m) for m in re.findall(
+            r'<rect class="gcard-bg" x="([\d.-]+)" y="([\d.-]+)" width="([\d.-]+)" height="([\d.-]+)"',
+            svg)]
+        size = [float(v) for v in re.search(r'data-gw="([\d.]+)" data-gh="([\d.]+)"', svg).groups()]
+        self.assertEqual(len(boxes), len(ids))
+        return svg, dict(zip(ids, boxes)), paths, labels, size
+
+    @staticmethod
+    def inside(p, r, pad=0.5):
+        return r[0] + pad < p[0] < r[0] + r[2] - pad and r[1] + pad < p[1] < r[1] + r[3] - pad
+
+    @staticmethod
+    def overlap(a, b):
+        return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
+
+    def test_no_edge_runs_through_a_box_it_does_not_join(self):
+        for make in self.FIXTURES:
+            block = make()
+            _, boxes, paths, _, _ = self.parse(block)
+            self.assertEqual(len(paths), len(block["edges"]))
+            for e, pts in zip(block["edges"], paths):
+                for nid, r in boxes.items():
+                    if nid in (e["from"], e["to"]):
+                        continue
+                    hit = [p for p in pts if self.inside(p, r)]
+                    self.assertFalse(hit, "%s: %s->%s crosses %s at %s"
+                                     % (block["label"], e["from"], e["to"], nid, hit[:1]))
+
+    def test_no_label_sits_on_a_box_or_another_label(self):
+        for make in self.FIXTURES:
+            block = make()
+            _, boxes, _, labels, _ = self.parse(block)
+            self.assertEqual(len(labels), len(block["edges"]), block["label"])
+            for lb in labels:
+                for nid, r in boxes.items():
+                    self.assertFalse(self.overlap(lb, r), "%s: label %s on %s" % (block["label"], lb, nid))
+            for i, a in enumerate(labels):
+                for b in labels[i + 1:]:
+                    self.assertFalse(self.overlap(a, b), "%s: labels %s and %s" % (block["label"], a, b))
+
+    def test_boxes_never_overlap(self):
+        for make in self.FIXTURES:
+            block = make()
+            _, boxes, _, _, _ = self.parse(block)
+            items = list(boxes.items())
+            for i, (a, ra) in enumerate(items):
+                for b, rb in items[i + 1:]:
+                    self.assertFalse(self.overlap(ra, rb), "%s: %s and %s" % (block["label"], a, b))
+
+    def test_a_label_sits_on_its_halo_over_the_lines(self):
+        svg, _, _, labels, _ = self.parse(graph_before())
+        self.assertEqual(svg.count('class="gcard-bg"'), svg.count('class="gcard"'))
+        self.assertRegex(svg, r'<rect class="gcard-bg"[^>]*/><text class="gcard"')
+        # every line first, then the labels, then the boxes
+        self.assertLess(svg.rindex('class="gedge"'), svg.index('class="gcard-bg"'))
+        self.assertLess(svg.rindex('class="gcard"'), svg.index('class="gnode"'))
+        page, _ = herald.build({"title": "T", "blocks": [graph_before()]})[:2]
+        self.assertIn(".gcard-bg { fill: var(--sunken); }", page)
+        self.assertIn("#graph-overlay .gcard-bg { fill: var(--bg); }", page)
+
+    def test_a_long_chain_wraps_onto_rows_and_fits_the_card(self):
+        _, boxes, _, _, (w, h) = self.parse(graph_chain(10))
+        rows = sorted({round(r[1]) for r in boxes.values()})
+        self.assertGreater(len(rows), 1)
+        self.assertLessEqual(w / h, 2.5 * 1.2)
+        self.assertGreater(min(780.0 / w, 380.0 / h), 0.6)
+        # the flow still reads left to right inside each row
+        for i in range(9):
+            a, b = boxes["n%d" % i], boxes["n%d" % (i + 1)]
+            if abs(a[1] - b[1]) < 1:
+                self.assertLess(a[0], b[0])
+
+    def test_a_short_diagram_stays_on_one_row(self):
+        _, boxes, _, _, _ = self.parse(graph_diamond())
+        mid = {nid: r[0] + r[2] / 2 for nid, r in boxes.items()}
+        self.assertAlmostEqual(mid["l"], mid["r"], delta=0.5)
+        self.assertLess(boxes["in"][0] + boxes["in"][2], boxes["l"][0])
+        self.assertLess(boxes["r"][0] + boxes["r"][2], boxes["out"][0])
+
+    def test_an_edge_spanning_columns_gets_a_lane_of_its_own(self):
+        # in -> out skips a column holding two boxes; it must pass between or
+        # around them, never under either.
+        _, boxes, paths, _, _ = self.parse(graph_diamond())
+        for nid in ("l", "r"):
+            self.assertFalse([p for p in paths[4] if self.inside(p, boxes[nid])], nid)
+
+    def test_a_cycle_terminates_and_points_the_payload_way(self):
+        block = graph_block("Cycle", [("a", "A", []), ("b", "B", []), ("c", "C", [])],
+                            [("a", "b"), ("b", "c"), ("c", "a")])
+        svg, boxes, paths, _, _ = self.parse(block)
+        self.assertEqual(svg.count('marker-end="url(#gtip)"'), 2)
+        self.assertEqual(svg.count('marker-start="url(#gtip)"'), 1)
+        # the flipped edge c -> a is drawn from a, so its arrow (at the start) is at a
+        start = paths[2][0]
+        a = boxes["a"]
+        self.assertAlmostEqual(start[0], a[0] + a[2], delta=1.0)
+        self.assertTrue(a[1] <= start[1] <= a[1] + a[3])
+
+    def test_the_same_payload_draws_the_same_picture(self):
+        for make in self.FIXTURES:
+            self.assertEqual(herald.render_graph(make()), herald.render_graph(make()))
+        code = ("import sys, json, hashlib; sys.path.insert(0, %r); import herald; "
+                "print(hashlib.sha1(herald.render_graph(json.loads(sys.argv[1])).encode()).hexdigest())"
+                % SKILL)
+        arg = json.dumps(graph_dense())
+        seen = {subprocess.run([sys.executable, "-c", code, arg], capture_output=True, text=True,
+                               env=dict(os.environ, PYTHONHASHSEED=seed), check=True).stdout
+                for seed in ("1", "2", "3")}
+        self.assertEqual(len(seen), 1, seen)
+
+    def test_edges_without_labels_and_odd_payloads_still_draw(self):
+        cases = [
+            graph_block("One", [("a", "A", [])], []),
+            graph_block("Loose", [(c, c.upper(), []) for c in "abcd"], []),
+            graph_block("Self", [("a", "A", [])], [("a", "a")]),
+            graph_block("Twice", [("a", "A", []), ("b", "B", [])], [("a", "b"), ("a", "b"), ("b", "a")]),
+            graph_block("Dangling", [("a", "A", [])], [("a", "zz")]),
+        ]
+        for block in cases:
+            svg, boxes, paths, _, (w, h) = self.parse(block)
+            self.assertGreater(w, 0)
+            self.assertGreater(h, 0)
+            for r in boxes.values():
+                self.assertTrue(0 <= r[0] and r[0] + r[2] <= w and 0 <= r[1] and r[1] + r[3] <= h)
+        unlabelled = dict(graph_diamond(), edges=[{"from": "in", "to": "l"}])
+        svg = herald.render_graph(unlabelled)
+        self.assertNotIn("gcard", svg)
+
+
 if __name__ == "__main__":
     unittest.main()
