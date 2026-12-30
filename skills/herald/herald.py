@@ -3156,14 +3156,15 @@ def wait_for_tab(path, tries=8):
     return False
 
 
-def open_in_browser(path):
-    """Open the page as a marked tab for the extension to group.
+def open_in_browser(path, route=None):
+    """Open the page as a marked tab for the extension to group, in the
+    browser resolve_browser picks, or `route` when the caller already has it.
 
     Returns (opener, profile): profile is "debug" when the tab went to the
     debug browser, whose tabs debug_targets can see, else "default". opener
     is None when nothing could open it.
     """
-    return launch(file_url(path) + HERALD_MARKER, path, lambda: wait_for_tab(path))
+    return launch(file_url(path) + HERALD_MARKER, path, lambda: wait_for_tab(path), route=route)
 
 
 # macOS: a URL goes to the named app as an AppleScript `open location`, not
@@ -3223,7 +3224,8 @@ def default_browser_id():
 # `edge-debug` first: it starts the debug instance when the port does not
 # answer (and waits for it), does nothing when its own instance is up, and
 # fails when another browser holds the port, so a page never goes to a stray
-# browser under the debug profile's name. Only then does the URL go in
+# browser under the debug profile's name. A tab already found on the port is
+# brought forward only after the same check. Only then does the URL go in
 # through that port as a new tab (PUT /json/new). The URL is
 # percent-encoded whole, so its #herald or ?herald-group= marker arrives intact
 # and the extension groups the tab as it would any other. An everyday-profile
@@ -3236,11 +3238,12 @@ EDGE_DEBUG = "edge-debug"
 
 
 def debug_edge_profile(raw):
-    """The debug profile folder, normalised once: ~ expanded, absolute, no
-    trailing slash. herald matches ps on it and hands edge-debug the same
-    value, so the instance edge-debug starts is the one herald recognises.
-    Symlinks are kept as written (abspath, not realpath), as a shell would
-    pass them."""
+    """A profile folder normalised: ~ expanded, absolute, no trailing slash.
+    herald compares the debug profile and each --user-data-dir it reads in ps
+    in this form, so /x/profile/ and /x/profile are the same folder. edge-debug
+    is given the user's EDGE_DEBUG_PROFILE as written, never this form: its
+    own ps match is literal. Symlinks are kept as written (abspath, not
+    realpath), as a shell would pass them."""
     return os.path.abspath(os.path.expanduser(raw))
 
 
@@ -3276,24 +3279,33 @@ def debug_port_up():
                     timeout=3) is not None
 
 
+def user_data_dir(args):
+    """The --user-data-dir of a ps args line, normalised as the debug profile
+    is, or None. The value runs to the next flag, so a folder with spaces in
+    its name is read whole."""
+    _, found, rest = (" %s " % args.strip()).partition(" --user-data-dir=")
+    value = rest.split(" --", 1)[0].strip()
+    return debug_edge_profile(value) if found and value else None
+
+
 def everyday_edge_dev():
     """The pids of running Edge Dev browsers not on the debug profile: main
-    processes only (helpers carry --type=), matched on whole arguments, so
-    ~/.edge-debug-profile-old is not the debug profile."""
+    processes only (helpers carry --type=). The profile is compared as a whole
+    folder, normalised, so ~/.edge-debug-profile-old is not the debug profile
+    and ~/.edge-debug-profile/ is."""
     try:
         out = subprocess.run(["ps", "-axo", "pid=,args="], stdin=subprocess.DEVNULL,
                              capture_output=True, text=True, timeout=5, check=True).stdout
     except (OSError, subprocess.SubprocessError):
         return []
     exe = "/%s.app/Contents/MacOS/%s" % (EDGE_DEV, EDGE_DEV)
-    debug = " --user-data-dir=%s " % EDGE_DEBUG_PROFILE
     pids = []
     for line in out.splitlines():
         pid, _, args = line.strip().partition(" ")
         args = " %s " % args.strip()
         if not args.split(" --", 1)[0].rstrip().endswith(exe) or " --type=" in args:
             continue
-        if debug not in args:
+        if user_data_dir(args) != EDGE_DEBUG_PROFILE:
             pids.append(pid)
     return pids
 
@@ -3306,8 +3318,12 @@ def start_debug_edge():
     cmd = edge_debug_command()
     if cmd is None:
         raise DebugEdgeError("%s is not on PATH or in ~/.local/bin" % EDGE_DEBUG)
-    # The same port and profile herald looks for, whatever its own defaults.
-    env = dict(os.environ, EDGE_DEBUG_PORT=DEBUG_PORT, EDGE_DEBUG_PROFILE=EDGE_DEBUG_PROFILE)
+    # The port herald looks on, whatever edge-debug's default. The profile is
+    # the user's EDGE_DEBUG_PROFILE as written (unset stays unset, so
+    # edge-debug's own default applies): edge-debug matches it against ps
+    # literally, so a normalised copy would make it refuse its own instance
+    # when it was started with a trailing slash.
+    env = dict(os.environ, EDGE_DEBUG_PORT=DEBUG_PORT)
     try:
         res = subprocess.run([cmd], env=env, stdin=subprocess.DEVNULL, capture_output=True,
                              text=True, timeout=30)
@@ -3338,6 +3354,14 @@ def debug_new_tab(url):
     return tab if isinstance(tab, dict) else {}
 
 
+def refuse_debug_edge(url, error):
+    """Stop with why the debug Edge Dev could not take url: exit 1, nothing
+    opened or brought forward anywhere."""
+    sys.exit("herald: could not open %s in %s's debug profile: %s. Not opened anywhere "
+             "else: never Edge Dev's everyday profile, never another browser."
+             % (url, EDGE_DEV, error))
+
+
 def open_in_debug_edge(url):
     """Open url in the debug Edge Dev. edge-debug runs first, every time: it
     starts the debug instance when the port does not answer and refuses a
@@ -3349,9 +3373,7 @@ def open_in_debug_edge(url):
         start_debug_edge()
         tab = debug_new_tab(url)
     except DebugEdgeError as e:
-        sys.exit("herald: could not open %s in %s's debug profile: %s. Not opened anywhere "
-                 "else: never Edge Dev's everyday profile, never another browser."
-                 % (url, EDGE_DEV, e))
+        refuse_debug_edge(url, e)
     activate(tab)
     said = "debug profile, port %s" % DEBUG_PORT
     if started:
@@ -3362,8 +3384,9 @@ def open_in_debug_edge(url):
     return "%s (%s)" % (EDGE_DEV, said), "debug"
 
 
-def launch(url, target, seen, default=True):
-    """Open url in the herald browser: the one resolve_browser picks.
+def launch(url, target, seen, default=True, route=None):
+    """Open url in the herald browser: the one resolve_browser picks, or
+    `route`, its (browser, why) when the caller already has it.
 
     target is what the system default handler is given when no herald
     browser can open it, and seen() says whether the tab reached the debug
@@ -3371,7 +3394,7 @@ def launch(url, target, seen, default=True):
     opener instead. Returns (opener, profile) as open_in_browser does.
     """
     quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
-    browser, why = resolve_browser()
+    browser, why = route or resolve_browser()
 
     if MAC:
         if uses_debug_edge(browser, why):
@@ -4061,6 +4084,8 @@ def show(page_path, state_path, version, existed, label, do_open, force_open, me
             print("herald: written, not opened. Pass --open when the user asks to see it.")
         return
 
+    # Resolved once and passed on: an invalid config.json warns once.
+    route = resolve_browser()
     if not force_open:
         # Only the debug browser can be asked for its tabs. A tab opened
         # elsewhere is invisible to it, so asking would reopen a tab that is
@@ -4072,9 +4097,32 @@ def show(page_path, state_path, version, existed, label, do_open, force_open, me
                   "checked. Use --force-open if it was closed." % label)
             return
         targets = debug_targets()
-        tab = None
+        tab, book = None, None
         if targets is not None:
             tab = (find_book_tab if booklet else find_tab)(targets, page_path)
+            for page, name in (elsewhere if tab is None else ()):
+                tab = find_tab(targets, page)
+                if tab is not None:
+                    book = name
+                    break
+        if tab is not None and uses_debug_edge(*route):
+            # A browser that lists the page on the debug port is not yet known
+            # to be the debug Edge Dev: edge-debug says so (exit 0, nothing
+            # started) or refuses the port, and then nothing is brought
+            # forward and the state is left as it was.
+            try:
+                start_debug_edge()
+            except DebugEdgeError as e:
+                refuse_debug_edge(file_url(page_path) + HERALD_MARKER, e)
+        if tab is not None and book is not None:
+            # The reader has this file open in a booklet: that tab shows
+            # the same file, just refreshed, so no second tab. This page's
+            # own state is left alone: no tab shows it.
+            activate(tab)
+            print("herald: tab already open for %s as its page in booklet '%s' (found in "
+                  "the debug browser on port %s); brought it forward, it refreshes itself. "
+                  "No second tab opened." % (label, book, DEBUG_PORT))
+            return
         if tab is not None:
             activate(tab)
             if find_tab([tab], page_path) is None:
@@ -4093,24 +4141,13 @@ def show(page_path, state_path, version, existed, label, do_open, force_open, me
                                          "profile": "debug",
                                          "opened": time.strftime("%Y-%m-%d %H:%M:%S")})
             return
-        for page, book in (elsewhere if targets is not None else ()):
-            tab = find_tab(targets, page)
-            if tab is not None:
-                # The reader has this file open in a booklet: that tab shows
-                # the same file, just refreshed, so no second tab. This page's
-                # own state is left alone: no tab shows it.
-                activate(tab)
-                print("herald: tab already open for %s as its page in booklet '%s' (found in "
-                      "the debug browser on port %s); brought it forward, it refreshes itself. "
-                      "No second tab opened." % (label, book, DEBUG_PORT))
-                return
         if believed_open and targets is None:
             # The debug Edge Dev is the only browser this route opens into, so
             # a port that does not answer means the tab went with it: start it
             # and open the page again rather than trust the state. A port that
             # answers but did not list its tabs in time is a busy browser:
             # the state is trusted, as on every other route.
-            if not uses_debug_edge(*resolve_browser()) or debug_port_up():
+            if not uses_debug_edge(*route) or debug_port_up():
                 print("herald: tab already open for %s, not checked: cannot reach the debug "
                       "browser on port %s; trusting the saved tab state. Use --force-open "
                       "if it was closed." % (label, DEBUG_PORT))
@@ -4121,7 +4158,7 @@ def show(page_path, state_path, version, existed, label, do_open, force_open, me
         elif believed_open:
             print("herald: the tab for %s was closed; reopening" % label)
 
-    opener, profile = open_in_browser(page_path)
+    opener, profile = open_in_browser(page_path, route)
     if opener is None:
         print("herald: no browser opener found; open the file above manually", file=sys.stderr)
         return

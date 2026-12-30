@@ -1825,7 +1825,8 @@ class TabCheck(unittest.TestCase):
         herald.debug_port_up = lambda: self.port_up
         herald.MAC = True
         herald.debug_targets = lambda: asked.append(True) or targets
-        herald.open_in_browser = lambda path: (opened.append(path) or "browser", "debug")
+        herald.open_in_browser = lambda path, route=None: (opened.append(path) or "browser",
+                                                         "debug")
         herald.prune = lambda: None
         herald.activate = lambda tab: raised.append(tab["id"])
         sys.argv = argv
@@ -2019,14 +2020,17 @@ class DebugPortCheck(unittest.TestCase):
         with open(self.notes, "w", encoding="utf-8") as fh:
             fh.write("# Plan\n\n## 2026-10-01 Start\n\nx\n")
         self.saved = (herald.DEBUG_PORT, herald.CACHE_DIR, herald.open_in_browser, herald.prune,
-                      herald.shutil.which, sys.argv)
+                      herald.shutil.which, sys.argv, herald.resolve_browser)
         herald.DEBUG_PORT = str(self.server.server_address[1])
+        # Any route but the debug Edge Dev, whatever this machine has
+        # installed: DebugEdge covers that route's tab check.
+        herald.resolve_browser = lambda: ("Google Chrome", "installed")
         herald.CACHE_DIR = os.path.join(self.dir, "pages")
         herald.shutil.which = lambda name: None  # no curl.exe: this is not WSL
         herald.prune = lambda: None
         self.opened = []
 
-        def opener(path):
+        def opener(path, route=None):
             # Opening adds the tab to the browser, marker and all.
             self.opened.append(path)
             self.server.targets.append({"id": "T%d" % len(self.opened), "type": "page",
@@ -2037,7 +2041,7 @@ class DebugPortCheck(unittest.TestCase):
 
     def tearDown(self):
         (herald.DEBUG_PORT, herald.CACHE_DIR, herald.open_in_browser, herald.prune,
-         herald.shutil.which, sys.argv) = self.saved
+         herald.shutil.which, sys.argv, herald.resolve_browser) = self.saved
         self.server.shutdown()
         self.server.server_close()
         shutil.rmtree(self.dir)
@@ -2479,7 +2483,10 @@ class DebugEdge(unittest.TestCase):
         self.saved = (herald.MAC, herald.CONFIG_FILE, herald.os.path.isdir,
                       os.environ.get("HERALD_BROWSER"), herald.DEBUG_PORT, herald.shutil.which,
                       herald.subprocess.run, herald.subprocess.Popen, herald.wait_for_tab,
-                      herald.extension_current, herald.start_debug_edge, herald.debug_new_tab)
+                      herald.extension_current, herald.start_debug_edge, herald.debug_new_tab,
+                      os.environ.get("EDGE_DEBUG_PROFILE"))
+        # Unset, as on the user's machine, unless a test sets it.
+        os.environ.pop("EDGE_DEBUG_PROFILE", None)
         isdir = os.path.isdir
         herald.MAC = True
         herald.CONFIG_FILE = os.path.join(self.dir, "config.json")
@@ -2498,11 +2505,13 @@ class DebugEdge(unittest.TestCase):
     def tearDown(self):
         (herald.MAC, herald.CONFIG_FILE, herald.os.path.isdir, browser, herald.DEBUG_PORT,
          herald.shutil.which, herald.subprocess.run, herald.subprocess.Popen, herald.wait_for_tab,
-         herald.extension_current, herald.start_debug_edge, herald.debug_new_tab) = self.saved
-        if browser is None:
-            os.environ.pop("HERALD_BROWSER", None)
-        else:
-            os.environ["HERALD_BROWSER"] = browser
+         herald.extension_current, herald.start_debug_edge, herald.debug_new_tab,
+         profile) = self.saved
+        for name, value in (("HERALD_BROWSER", browser), ("EDGE_DEBUG_PROFILE", profile)):
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
         self.server.shutdown()
         self.server.server_close()
         shutil.rmtree(self.dir)
@@ -2551,9 +2560,10 @@ class DebugEdge(unittest.TestCase):
         # Through the port, the whole URL with its marker, and brought forward.
         self.assertEqual(self.server.opened, [self.MARKED])
         self.assertEqual(self.server.activated, ["N1"])
-        # edge-debug is told herald's port and profile.
+        # edge-debug is told herald's port; the profile stays its own default
+        # when the user set none.
         self.assertEqual(self.envs[0]["EDGE_DEBUG_PORT"], herald.DEBUG_PORT)
-        self.assertEqual(self.envs[0]["EDGE_DEBUG_PROFILE"], herald.EDGE_DEBUG_PROFILE)
+        self.assertNotIn("EDGE_DEBUG_PROFILE", self.envs[0])
         self.assert_never_plain_edge_dev()
 
     def test_port_up_still_runs_edge_debug_then_delivers(self):
@@ -2565,7 +2575,7 @@ class DebugEdge(unittest.TestCase):
                                   "debug"))
         self.assertEqual(len(self.ran(self.edge_debug)), 1)
         self.assertEqual(self.envs[0]["EDGE_DEBUG_PORT"], herald.DEBUG_PORT)
-        self.assertEqual(self.envs[0]["EDGE_DEBUG_PROFILE"], herald.EDGE_DEBUG_PROFILE)
+        self.assertNotIn("EDGE_DEBUG_PROFILE", self.envs[0])
         self.assertEqual(self.server.opened, [self.MARKED])
         self.assertEqual(self.server.activated, ["N1"])
         self.assert_never_plain_edge_dev()
@@ -2665,21 +2675,35 @@ class DebugEdge(unittest.TestCase):
         self.ps = [self.DEBUG_PROC % profile]
         self.assertEqual(herald.everyday_edge_dev(), [])
 
-    def test_a_trailing_slash_profile_is_normalised_for_ps_and_edge_debug(self):
+    def test_a_trailing_slash_profile_reaches_edge_debug_as_written(self):
         raw = os.path.join(self.dir, "edge profile") + "/"
         self.assertEqual(herald.debug_edge_profile(raw), raw.rstrip("/"))
         self.assertEqual(herald.debug_edge_profile("~/.edge-debug-profile/"),
                          os.path.expanduser("~/.edge-debug-profile"))
         saved = herald.EDGE_DEBUG_PROFILE
-        herald.EDGE_DEBUG_PROFILE = herald.debug_edge_profile(raw)
+        os.environ["EDGE_DEBUG_PROFILE"] = raw
+        herald.EDGE_DEBUG_PROFILE = herald.debug_edge_profile(raw)  # as read at import
         try:
-            # The debug Edge as edge-debug starts it, with the value herald gave.
-            self.ps = [self.DEBUG_PROC % herald.EDGE_DEBUG_PROFILE, self.HELPER_PROC]
-            self.assertEqual(herald.everyday_edge_dev(), [])
-            result, _, _ = self.open_page()
-            self.assertNotIn("everyday", result[0])
-            self.assertEqual(self.envs[0]["EDGE_DEBUG_PROFILE"], raw.rstrip("/"))
+            # The debug Edge started with the trailing slash, and without it:
+            # both are the debug profile to herald, never an everyday one.
+            for given in (raw, raw.rstrip("/")):
+                self.ps = [self.DEBUG_PROC % given, self.HELPER_PROC]
+                self.assertEqual(herald.everyday_edge_dev(), [])
+            self.ps.append(self.DEBUG_PROC.replace("39780", "602") % (raw.rstrip("/") + "-old"))
+            self.assertEqual(herald.everyday_edge_dev(), ["602"])
+            # Started by hand with the slash and up: edge-debug, given the
+            # value as the user wrote it, matches its own ps line literally
+            # and says it is running; the page is delivered.
+            self.ps = [self.DEBUG_PROC % raw, self.HELPER_PROC]
+            self.server.up = True
+            self.edge_debug_result = (0, "debug Edge already running on 127.0.0.1:9222", "")
+            result, out, _ = self.open_page()
+            self.assertEqual(result, ("Microsoft Edge Dev (debug profile, port %s)"
+                                      % herald.DEBUG_PORT, "debug"))
+            self.assertNotIn("everyday", result[0] + out)
+            self.assertEqual(self.envs[0]["EDGE_DEBUG_PROFILE"], raw)
             self.assertEqual(self.server.opened, [self.MARKED])
+            self.assert_never_plain_edge_dev()
         finally:
             herald.EDGE_DEBUG_PROFILE = saved
 
@@ -2707,12 +2731,16 @@ class DebugEdge(unittest.TestCase):
         self.herald_open(notes, page)
         self.assertEqual(self.server.opened, [marked])
         self.assertTrue(herald.read_state(state_path)["window_open"])
-        # The port answers and lists the tab: brought forward, no new tab, no launch.
+        # The port answers and lists the tab: edge-debug checks it is the
+        # debug Edge (exit 0, nothing started), then that tab is brought
+        # forward and no new tab opens.
         self.calls.clear()
+        self.server.activated.clear()
         out = self.herald_open(notes, page)
         self.assertIn("tab already open for", out)
+        self.assertEqual(len(self.ran(self.edge_debug)), 1)
         self.assertEqual(self.server.opened, [marked])
-        self.assertEqual(self.ran(self.edge_debug), [])
+        self.assertEqual(self.server.activated, ["N1"])
         # The user quit the debug Edge: the saved state is not trusted.
         self.server.up = False
         self.calls.clear()
@@ -2728,6 +2756,43 @@ class DebugEdge(unittest.TestCase):
         state = herald.read_state(state_path)
         self.assertEqual((state["window_open"], state["profile"]), (True, "debug"))
         self.assert_never_plain_edge_dev()
+
+    def test_a_found_tab_in_another_browser_on_the_port_is_refused(self):
+        # Another browser holds the port and already shows the page: edge-debug
+        # refuses it, so nothing is brought forward and the state is not
+        # written as open.
+        notes, page = self.write_notes()
+        marked = herald.file_url(page) + "#herald"
+        state_path = os.path.join(self.dir, ".herald", "plan.state.json")
+        self.server.up, self.server.opened = True, [marked]
+        self.edge_debug_result = (1, "", "port 9222 is held by another browser, not the debug "
+                                         "profile; set EDGE_DEBUG_PORT\n")
+        with self.assertRaises(SystemExit) as stop:
+            self.herald_open(notes, page)
+        self.assertIn("/fake/bin/edge-debug failed (exit 1): port 9222 is held by another browser",
+                      str(stop.exception))
+        self.assertIn("Not opened anywhere else", str(stop.exception))
+        self.assertEqual(len(self.ran(self.edge_debug)), 1)
+        self.assertEqual((self.server.opened, self.server.activated), ([marked], []))
+        self.assertFalse(herald.read_state(state_path).get("window_open"))
+        self.assert_never_plain_edge_dev()
+
+    def test_an_invalid_config_warns_once_on_the_stale_reopen(self):
+        notes, page = self.write_notes()
+        self.herald_open(notes, page)
+        with open(herald.CONFIG_FILE, "w", encoding="utf-8") as fh:
+            fh.write("{nope")
+        self.server.up = False
+        saved = herald.prune, sys.argv
+        herald.prune = lambda: None
+        sys.argv = ["herald.py", notes, "--out", page, "--open"]
+        try:
+            _, out, err = quiet(herald.main)
+        finally:
+            herald.prune, sys.argv = saved
+        self.assertIn("starting it and opening the page again", out)
+        self.assertEqual(err.count("not valid JSON"), 1, err)
+        self.assertEqual(len(self.server.opened), 2)
 
     def test_a_dev_server_goes_to_the_debug_edge_with_its_group_marker(self):
         _, out, _ = quiet(herald.open_url, "http://localhost:5173/#/ledger", "Chamberlain")

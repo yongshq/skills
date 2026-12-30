@@ -251,8 +251,9 @@ an app, which keeps the plain `open location` above). `open location` cannot
 pick a profile: with no Edge Dev running it would start the everyday one,
 where agents cannot see the tab. So every open first runs the user's launcher
 `edge-debug` (on `PATH`, else `~/.local/bin`), port up or not. It starts Edge
-Dev on `~/.edge-debug-profile` (`EDGE_DEBUG_PROFILE`, trailing slash and `~`
-normalised) with the port open and waits for it, does nothing when its own
+Dev on `~/.edge-debug-profile` (`EDGE_DEBUG_PROFILE`, passed to it as set;
+herald's own `ps` check normalises the trailing slash and `~`) with the port
+open and waits for it, does nothing when its own
 instance is already up, and refuses when another browser holds the port, so a
 page never lands in a stray browser on 9222. The page then goes
 in through that port as a new tab (`PUT /json/new`), its `#herald` or
@@ -271,8 +272,10 @@ Chromium, else `xdg-open`.
 Before opening, `--open` asks the debug browser for its tabs through its
 DevTools HTTP endpoint, `http://127.0.0.1:<port>/json/list` (port
 `HERALD_DEBUG_PORT`, default 9222 on macOS, 9223 under WSL). If the page is
-already open there, that tab is brought forward and nothing new opens; if it is
-not, the page opens (and it says the tab was closed when the state file
+already open there, that tab is brought forward and nothing new opens (with
+the debug Edge Dev, only after `edge-debug` accepts the browser on the port;
+if it refuses, herald stops with the reason and brings nothing forward); if it
+is not, the page opens (and it says the tab was closed when the state file
 thought otherwise). With the debug Edge Dev above, a port that does not answer
 means that browser is not running, so the tab is gone: herald runs `edge-debug`,
 opens the page again and corrects the state file, saying so. On every other

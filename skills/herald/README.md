@@ -72,9 +72,12 @@ the user's `edge-debug` launcher (on `PATH`, else `~/.local/bin/edge-debug`),
 port up or not: it starts Edge Dev on `EDGE_DEBUG_PROFILE` (default
 `~/.edge-debug-profile`) with the DevTools port open and waits for it, does
 nothing when its own instance is already up, and exits 1 when another browser
-holds the port. herald passes it `EDGE_DEBUG_PORT` set to its own port and the
-profile path normalised (`~` expanded, absolute, no trailing slash), the same
-path it looks for in `ps`. Only after `edge-debug` succeeds does
+holds the port. herald passes it `EDGE_DEBUG_PORT` set to its own port and
+`EDGE_DEBUG_PROFILE` as you set it (unset stays unset, so `edge-debug`'s own
+default applies). In `ps`, herald compares each `--user-data-dir` with that
+profile normalised (`~` expanded, absolute, no trailing slash), so
+`/x/profile/` and `/x/profile` are the same folder. Only after `edge-debug`
+succeeds does
 the URL go in through that port as a new tab (`PUT
 /json/new?<url>`, the URL percent-encoded whole, so `#herald` and
 `?herald-group=` arrive intact and the extension groups the tab), and the tab
@@ -142,8 +145,10 @@ whether the debug port answers.
   unless a draft box has been edited, in which case it offers the reload.
 - **Tab check.** `--open` asks the debug browser's DevTools endpoint
   (`/json/list`) whether the page is already open: if it is, the tab is brought
-  forward (`/json/activate/<id>`) and nothing opens. When the port does not
-  answer, the saved state is trusted.
+  forward (`/json/activate/<id>`) and nothing opens. With the debug Edge Dev,
+  `edge-debug` runs first here too, so a tab in another browser on the port is
+  refused, not brought forward. When the port does not answer, the saved
+  state is trusted (except with the debug Edge Dev, above).
 - **Timeline.** Built in the browser from the page's dated sections: a rail on
   wide windows, a sticky expandable bar on narrow ones.
 - **Dev servers.** `--open-url URL --group NAME` is how an agent opens a dev
