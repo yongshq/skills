@@ -3008,6 +3008,9 @@ def same_browser(name, picked):
     return bool(found) and os.path.realpath(found) == os.path.realpath(picked)
 
 
+WSL_SKIPPED_PICK = "the reeve browser pick (%s) is a Linux browser, skipped on WSL"
+
+
 def resolve_browser():
     """(browser, why). browser is an app name on macOS and a command
     elsewhere; None means the platform default (on macOS the system default
@@ -3017,7 +3020,9 @@ def resolve_browser():
         return os.environ["HERALD_BROWSER"], "HERALD_BROWSER"
     picked = reeve_browser()
     configured = configured_browser()
+    skipped = None
     if picked and WSL and not picked.lower().endswith(".exe"):
+        skipped = picked
         warn("reeve's pick is a Linux browser (%s); herald opens pages in Windows, using %s"
              % (picked, configured or find_chrome() or "the system default"))
         picked = None
@@ -3036,6 +3041,8 @@ def resolve_browser():
                 if os.path.isdir(app):
                     return name, "%s is installed" % app
         return None, "neither %s is installed" % " nor ".join(MAC_BROWSERS)
+    if skipped:
+        return None, WSL_SKIPPED_PICK % skipped
     return None, "no HERALD_BROWSER, config browser or reeve browser pick set"
 
 
@@ -3508,7 +3515,11 @@ def launch(url, target, seen, default=True, route=None):
 
     chrome = browser or find_chrome()
     if chrome:
-        profile_args = debug_profile_args()
+        # The debug profile is a Chrome user-data-dir: only chrome.exe gets
+        # it. Any other browser (msedge.exe, a Linux command) opens bare and
+        # the state records the profile as not debug.
+        is_chrome = re.split(r"[\\/]", chrome)[-1].lower() == "chrome.exe"
+        profile_args = debug_profile_args() if is_chrome else []
         try:
             subprocess.Popen([chrome] + profile_args + [url],
                              start_new_session=True, **quiet)
@@ -3630,6 +3641,16 @@ def open_url(url, group=None):
     opener, _ = launch(url, url, lambda: False, default=False, route=route)
     if opener is None:
         browser, why = route
+        if why == "HERALD_BROWSER":
+            sys.exit("herald: could not open %s in the herald browser: the one-off override "
+                     "HERALD_BROWSER=%s failed; unset it or change it. Never the system default."
+                     % (url, browser))
+        if why.startswith(WSL_SKIPPED_PICK.split("%s")[0]) and why.endswith("skipped on WSL"):
+            sys.exit("herald: could not open %s in the herald browser (%s): herald tried the "
+                     "Windows browser %s instead; never the system default. Change the household "
+                     "browser pick to a Windows .exe with `reeve-browser choose <name>`; "
+                     "HERALD_BROWSER=<name> overrides it for one run."
+                     % (url, why, find_chrome() or "(none found)"))
         if why.startswith("the reeve browser pick"):
             fix = "Change the household browser pick with `reeve-browser choose <name>`"
         else:

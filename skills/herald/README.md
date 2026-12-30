@@ -272,10 +272,9 @@ household's browser pick, if one is recorded and runnable, else a Chrome or
 Chromium install. They print one line naming the binary and where it came
 from, or skip with a reason saying what was looked for, and use a throwaway
 profile and no system keychain, whichever binary runs. The browser choice
-tests point `HERALD_HOME` and `REEVE_HOME` at temporary folders. The
-extension trace
-(`node skills/herald/tests/extension_trace.mjs`) runs with plain node and is
-skipped without it.
+tests point `HERALD_HOME` and `REEVE_HOME` at temporary folders. The extension
+trace (`node skills/herald/tests/extension_trace.mjs`) runs with plain node and
+is skipped without it.
 
 ## Using it with other agents
 

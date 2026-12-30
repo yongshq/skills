@@ -3095,6 +3095,26 @@ class WslBrowser(unittest.TestCase):
             self.assertEqual(result, (opener, "default"))
             self.assertEqual(calls, [[opener, self.page]])
 
+    def test_only_chrome_exe_gets_the_debug_profile(self):
+        debug = ["--user-data-dir=" + self.PROFILE]
+        for path, expected in (
+                ("/mnt/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "default"),
+                ("/mnt/c/Program Files/BraveSoftware/brave.exe", "default"),
+                ("/usr/bin/google-chrome", "default"),
+                ("/mnt/c/Program Files/Google/Chrome/Application/CHROME.EXE", "debug")):
+            calls = []
+            saved = (herald.debug_profile_args, herald.subprocess.Popen)
+            herald.debug_profile_args = lambda: list(debug)
+            herald.subprocess.Popen = lambda cmd, **kw: calls.append(cmd)
+            try:
+                with contextlib.redirect_stderr(io.StringIO()):
+                    result = herald.launch(self.page, self.page, lambda: False,
+                                           route=(path, "HERALD_BROWSER"))
+            finally:
+                herald.debug_profile_args, herald.subprocess.Popen = saved
+            self.assertEqual(result, (path, expected))
+            self.assertEqual(calls[0], [path] + (debug if expected == "debug" else []) + [self.page])
+
     def debug_profile_args_with(self, targets, netstat):
         """debug_profile_args with debug_targets faked to return targets and
         netstat faked to answer each call from the netstat list in turn: an
@@ -3379,6 +3399,37 @@ class DevServerOpen(unittest.TestCase):
         os.environ["HERALD_BROWSER"] = "Safari"
         self.open()
         self.assertEqual([c[-2] for c in self.calls], ["Firefox", "Safari"])
+
+    def test_failure_text_names_the_source_that_failed(self):
+        # A one-off HERALD_BROWSER failure says so, and does not send the
+        # reader to pick a household browser.
+        herald.MAC = False
+        herald.WSL = False
+        herald.find_chrome = lambda: None
+        os.environ["HERALD_BROWSER"] = "/nonexistent/browser"
+        herald.subprocess.Popen = lambda cmd, **kw: (_ for _ in ()).throw(OSError())
+        failed, _ = self.open()
+        text = str(failed)
+        self.assertIn("the one-off override HERALD_BROWSER=/nonexistent/browser failed", text)
+        self.assertIn("unset it or change it", text)
+        self.assertNotIn("choose", text)
+        # WSL, a Linux-side reeve pick skipped: the Windows browser tried and
+        # how to change the pick.
+        os.environ.pop("HERALD_BROWSER")
+        herald.WSL = True
+        herald.find_chrome = lambda: "/mnt/c/Chrome/chrome.exe"
+        saved = herald.reeve_browser, herald.configured_browser
+        herald.reeve_browser = lambda: "/usr/bin/google-chrome"
+        herald.configured_browser = lambda: None
+        try:
+            failed, _ = self.open()
+        finally:
+            herald.reeve_browser, herald.configured_browser = saved
+            herald.WSL = False
+        text = str(failed)
+        self.assertIn("is a Linux browser, skipped on WSL", text)
+        self.assertIn("tried the Windows browser /mnt/c/Chrome/chrome.exe", text)
+        self.assertIn("`reeve-browser choose <name>`", text)
 
     def test_never_the_system_default(self):
         # The chosen app fails: no plain `open` after it.
