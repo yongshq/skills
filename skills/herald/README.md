@@ -215,9 +215,10 @@ choice and why, and whether the debug port answers.
   shows, bringing that one forward and sending it to the new tab's URL when
   its route differs (one tab per dev server). That origin rule takes only a
   tab with no opener: tabs you open from the app's page (Cmd/middle-click,
-  `window.open`) are kept; a tab with no opener (reopened closed tab,
-  bookmark, herald's own) on a server the group already shows is merged into
-  the open tab. A tab already in use that
+  `window.open`) are kept; a tab with no opener (herald's own, a
+  bookmark, a closed tab reopened outside the group) on a server the group
+  already shows is merged into the open tab; a closed tab reopened into its
+  group is kept. A tab already in use that
   navigates onto such an origin is never closed, nor is one found on browser
   start or
   extension reload (a tab the user dragged out of the group comes back with

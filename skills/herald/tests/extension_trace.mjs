@@ -445,7 +445,7 @@ function groupNamed(env, title) {
   const appUrl = env.tabs.find((t) => t.id === app).url;
   const theirsGroup = env.tabs.find((t) => t.id === theirs).groupId;
   env.user.ungroup(theirs);
-  const sideRoute = env.user.openFromPage(theirs, ACCOUNTS);
+  const sideRoute = env.user.openFromPage(theirs, appUrl.replace(/#.*$/, "") + "#/zzz");
   await ctx.__drain();
   assert.ok(env.tabs.some((t) => t.id === sideRoute), "ungrouped opener, other route: the user's tab stays");
   const sameRoute = env.user.openFromPage(theirs, appUrl);

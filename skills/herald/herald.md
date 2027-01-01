@@ -68,8 +68,9 @@ python3 <skill folder>/herald.py --open-url http://localhost:5173/#/ledger --gro
   is closed: the tab already there is brought forward and sent to the new
   tab's route. Tabs you open from the app's page (Cmd/middle-click,
   `window.open`) are kept, as is a tab you navigated; a tab with no opener
-  (a reopened closed tab, a bookmark, herald's own) on a server the group
-  already shows is merged into the open tab. A group with that
+  (herald's own, a bookmark, a closed tab reopened outside the group) on a
+  server the group already shows is merged into the open tab; a closed tab
+  reopened into its group is kept. A group with that
   name that already exists is always used, in whatever window it is, and that
   window comes to the front. A new
   group is made in the user's most recently focused normal window, never the
