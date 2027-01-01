@@ -4258,12 +4258,30 @@ def debug_port_up():
 
 
 def user_data_dir(args):
-    """The --user-data-dir of a ps args line, normalised as the debug profile
-    is, or None. The value runs to the next flag, so a folder with spaces in
-    its name is read whole."""
-    _, found, rest = (" %s " % args.strip()).partition(" --user-data-dir=")
+    """The --user-data-dir of a ps args line as written, or None. Chromium
+    takes the last one given, so this reads the last. The value runs to the
+    next flag, so a folder with spaces in its name is read whole, and so is
+    any positional argument after it (a URL to open): see on_profile."""
+    _, found, rest = (" %s " % args.strip()).rpartition(" --user-data-dir=")
     value = rest.split(" --", 1)[0].strip()
-    return debug_edge_profile(value) if found and value else None
+    return value if found and value else None
+
+
+def on_profile(value, folder, positional=False):
+    """Whether a --user-data-dir value, as user_data_dir read it, is the
+    folder (in debug_edge_profile form). The value is normalised the same
+    way, so a trailing slash or ~ makes no difference. A relative value is
+    never a match: the browser resolved it against its own working
+    directory, which ps does not show, and herald's is not that one. With
+    positional, the folder followed by a space and more also matches: ps
+    joins the arguments with spaces, so a URL after the flag reads as part
+    of the value."""
+    if not os.path.isabs(os.path.expanduser(value)):
+        return False
+    if debug_edge_profile(value) == folder:
+        return True
+    return positional and any(debug_edge_profile(value[:i]) == folder
+                              for i, char in enumerate(value) if char == " ")
 
 
 EDGE_DEV_EVERYDAY_PROFILE = debug_edge_profile("~/Library/Application Support/Microsoft Edge Dev")
@@ -4274,9 +4292,12 @@ def everyday_edge_dev():
     processes only (helpers carry --type=), windowed (never --headless), with
     no --user-data-dir or Edge Dev's own default one. Any other folder is not
     the everyday profile: the debug profile, the household's headless browser
-    under REEVE_HOME, a profile started by hand. The folder is compared whole,
+    under REEVE_HOME, a profile started by hand, a relative folder. The last
+    --user-data-dir counts, as it does for Chromium. The folder is compared
     normalised, so ~/Library/Application Support/Microsoft Edge Dev/ is the
-    default and ~/.edge-debug-profile-old is not."""
+    default and ~/.edge-debug-profile-old is not; the default followed by a
+    space and a positional argument (a URL) is still the default. The debug
+    profile is compared whole."""
     try:
         out = subprocess.run(["ps", "-axo", "pid=,args="], stdin=subprocess.DEVNULL,
                              capture_output=True, text=True, timeout=5, check=True).stdout
@@ -4292,7 +4313,8 @@ def everyday_edge_dev():
         if " --headless " in args or " --headless=" in args:
             continue
         profile = user_data_dir(args)
-        if profile != EDGE_DEBUG_PROFILE and profile in (None, EDGE_DEV_EVERYDAY_PROFILE):
+        if profile is None or (not on_profile(profile, EDGE_DEBUG_PROFILE) and
+                               on_profile(profile, EDGE_DEV_EVERYDAY_PROFILE, positional=True)):
             pids.append(pid)
     return pids
 

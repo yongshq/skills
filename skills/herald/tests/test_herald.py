@@ -2984,51 +2984,61 @@ class DebugEdge(unittest.TestCase):
         default = herald.EDGE_DEV_EVERYDAY_PROFILE
         self.assertEqual(default, os.path.join(os.path.expanduser("~"), "Library",
                                                "Application Support", "Microsoft Edge Dev"))
-        reeve_home = os.path.join(self.dir, "reeve home")
-        reeve_profile = os.path.join(reeve_home, "state", "browser", "profile")
-        saved = herald.REEVE_HOME, os.environ.get("REEVE_HOME")
-        herald.REEVE_HOME = os.environ["REEVE_HOME"] = reeve_home
-        try:
-            cases = [
-                # The household's headless browser, exactly as ps shows it.
-                ("%s --headless=new --remote-debugging-port=9333 --user-data-dir=%s"
-                 % (exe, reeve_profile), False),
-                ("%s --headless --user-data-dir=%s" % (exe, default), False),
-                ("%s --headless" % exe, False),
-                # Windowed, but on a folder under REEVE_HOME: not everyday.
-                ("%s --remote-debugging-port=9333 --user-data-dir=%s" % (exe, reeve_profile),
-                 False),
-                # Windowed on the everyday profile: named.
-                (exe, True),
-                ("%s --profile-directory=Default" % exe, True),
-                ("%s --user-data-dir=%s" % (exe, default), True),
-                ("%s --user-data-dir=%s/" % (exe, default), True),
-                # The debug profile and a main-binary helper: never named.
-                ("%s --user-data-dir=%s --remote-debugging-port=9222"
-                 % (exe, herald.EDGE_DEBUG_PROFILE), False),
-                ("%s --type=crashpad-handler --database=%s/Crashpad" % (exe, default), False),
-                (self.HELPER_PROC.partition(" ")[2], False),
-            ]
+        debug = herald.EDGE_DEBUG_PROFILE
+        # The household's browser folder. everyday_edge_dev() never reads
+        # REEVE_HOME: this stands for any non-default folder.
+        reeve_profile = os.path.join(self.dir, "reeve home", "state", "browser", "profile")
+        url = "https://example.com"
+        cases = [
+            # The household's headless browser, exactly as ps shows it.
+            ("%s --headless=new --remote-debugging-port=9333 --user-data-dir=%s"
+             % (exe, reeve_profile), False),
+            ("%s --headless --user-data-dir=%s" % (exe, default), False),
+            ("%s --headless" % exe, False),
+            # Windowed, but on any non-default folder, e.g. under REEVE_HOME:
+            # not everyday.
+            ("%s --remote-debugging-port=9333 --user-data-dir=%s" % (exe, reeve_profile),
+             False),
+            # Windowed on the everyday profile: named.
+            (exe, True),
+            ("%s --profile-directory=Default" % exe, True),
+            ("%s --user-data-dir=%s" % (exe, default), True),
+            ("%s --user-data-dir=%s/" % (exe, default), True),
+            # A positional URL after the folder reads as part of it in ps:
+            # still the default.
+            ("%s --user-data-dir=%s %s" % (exe, default, url), True),
+            ("%s --user-data-dir=%s/ %s" % (exe, default, url), True),
+            ("%s --user-data-dir=%s %s" % (exe, reeve_profile, url), False),
+            # Chromium takes the last --user-data-dir, and so does herald.
+            ("%s --user-data-dir=%s --user-data-dir=%s" % (exe, reeve_profile, default), True),
+            ("%s --user-data-dir=%s --user-data-dir=%s" % (exe, default, reeve_profile), False),
+            ("%s --user-data-dir=%s --user-data-dir=%s" % (exe, debug, default), True),
+            ("%s --user-data-dir=%s --user-data-dir=%s" % (exe, default, debug), False),
+            # A relative folder is the browser's to resolve, not herald's:
+            # not named, whatever herald's working directory.
+            ("%s --user-data-dir=Library/Application Support/Microsoft Edge Dev" % exe, False),
+            # The debug profile and a main-binary helper: never named.
+            ("%s --user-data-dir=%s --remote-debugging-port=9222" % (exe, debug), False),
+            ("%s --type=crashpad-handler --database=%s/Crashpad" % (exe, default), False),
+            (self.HELPER_PROC.partition(" ")[2], False),
+        ]
+        # herald's working directory the home folder, where the relative
+        # folder would resolve to the default. Patched, not chdir: macOS
+        # reports a /var home as /private/var.
+        with unittest.mock.patch("os.getcwd", return_value=os.path.expanduser("~")):
             for args, named in cases:
                 with self.subTest(args=args):
                     self.ps = ["900 " + args]
                     self.assertEqual(herald.everyday_edge_dev(), ["900"] if named else [])
-            # The bug as reported: only the headless household browser and the
-            # debug profile are up, so the open line names no everyday one.
-            self.ps = ["5239 " + cases[0][0], self.DEBUG_PROC % herald.EDGE_DEBUG_PROFILE,
-                       self.HELPER_PROC]
-            self.server.up = True
-            result, out, _ = self.open_page()
-            self.assertEqual(result[1], "debug")
-            self.assertNotIn("everyday", result[0] + out)
-            self.assertEqual(self.server.opened, [self.MARKED])
-            self.assert_never_plain_edge_dev()
-        finally:
-            herald.REEVE_HOME = saved[0]
-            if saved[1] is None:
-                os.environ.pop("REEVE_HOME", None)
-            else:
-                os.environ["REEVE_HOME"] = saved[1]
+        # The bug as reported: only the headless household browser and the
+        # debug profile are up, so the open line names no everyday one.
+        self.ps = ["5239 " + cases[0][0], self.DEBUG_PROC % debug, self.HELPER_PROC]
+        self.server.up = True
+        result, out, _ = self.open_page()
+        self.assertEqual(result[1], "debug")
+        self.assertNotIn("everyday", result[0] + out)
+        self.assertEqual(self.server.opened, [self.MARKED])
+        self.assert_never_plain_edge_dev()
 
     def test_a_trailing_slash_profile_reaches_edge_debug_as_written(self):
         raw = os.path.join(self.dir, "edge profile") + "/"
