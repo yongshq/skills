@@ -3008,7 +3008,17 @@ class DebugEdge(unittest.TestCase):
             # still the default.
             ("%s --user-data-dir=%s %s" % (exe, default, url), True),
             ("%s --user-data-dir=%s/ %s" % (exe, default, url), True),
+            ("%s --user-data-dir=%s http://example.com" % (exe, default), True),
+            ("%s --user-data-dir=%s file:///tmp/page.html" % (exe, default), True),
+            ("%s --user-data-dir=%s about:blank" % (exe, default), True),
             ("%s --user-data-dir=%s %s" % (exe, reeve_profile, url), False),
+            # A sibling folder whose name only starts like the default, with
+            # a space: another folder, not the default plus a URL.
+            ("%s --user-data-dir=%s Beta" % (exe, default), False),
+            ("%s --user-data-dir=%s Beta/" % (exe, default), False),
+            ("%s --user-data-dir=%s Beta/Profile" % (exe, default), False),
+            ("%s --user-data-dir=%s Beta --no-first-run" % (exe, default), False),
+            ("%s --user-data-dir=%s 2" % (exe, default), False),
             # Chromium takes the last --user-data-dir, and so does herald.
             ("%s --user-data-dir=%s --user-data-dir=%s" % (exe, reeve_profile, default), True),
             ("%s --user-data-dir=%s --user-data-dir=%s" % (exe, default, reeve_profile), False),

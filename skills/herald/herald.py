@@ -4273,15 +4273,20 @@ def on_profile(value, folder, positional=False):
     way, so a trailing slash or ~ makes no difference. A relative value is
     never a match: the browser resolved it against its own working
     directory, which ps does not show, and herald's is not that one. With
-    positional, the folder followed by a space and more also matches: ps
+    positional, the folder followed by a space and a URL also matches: ps
     joins the arguments with spaces, so a URL after the flag reads as part
-    of the value."""
+    of the value. A URL is told by its scheme (http:, file:, about: and the
+    like), so a sibling folder such as "Microsoft Edge Dev Beta" is not the
+    folder; a positional with no scheme (example.com) after it is missed,
+    which leaves the folder unnamed rather than naming another one."""
     if not os.path.isabs(os.path.expanduser(value)):
         return False
     if debug_edge_profile(value) == folder:
         return True
-    return positional and any(debug_edge_profile(value[:i]) == folder
-                              for i, char in enumerate(value) if char == " ")
+    return positional and any(
+        debug_edge_profile(value[:i]) == folder and
+        re.match(r"[A-Za-z][A-Za-z0-9+.-]*:", value[i + 1:])
+        for i, char in enumerate(value) if char == " ")
 
 
 EDGE_DEV_EVERYDAY_PROFILE = debug_edge_profile("~/Library/Application Support/Microsoft Edge Dev")
@@ -4296,7 +4301,8 @@ def everyday_edge_dev():
     --user-data-dir counts, as it does for Chromium. The folder is compared
     normalised, so ~/Library/Application Support/Microsoft Edge Dev/ is the
     default and ~/.edge-debug-profile-old is not; the default followed by a
-    space and a positional argument (a URL) is still the default. The debug
+    space and a URL (by its scheme) is still the default, and followed by a
+    space and anything else (Microsoft Edge Dev Beta) is not. The debug
     profile is compared whole."""
     try:
         out = subprocess.run(["ps", "-axo", "pid=,args="], stdin=subprocess.DEVNULL,
