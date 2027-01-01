@@ -4275,17 +4275,20 @@ def on_profile(value, folder, positional=False):
     directory, which ps does not show, and herald's is not that one. With
     positional, the folder followed by a space and a URL also matches: ps
     joins the arguments with spaces, so a URL after the flag reads as part
-    of the value. A URL is told by its scheme (http:, file:, about: and the
-    like), so a sibling folder such as "Microsoft Edge Dev Beta" is not the
-    folder; a positional with no scheme (example.com) after it is missed,
-    which leaves the folder unnamed rather than naming another one."""
+    of the value. A URL is told by its scheme, one of http:, https:, file:,
+    about:, edge:, chrome:, data:, view-source: and ftp:, in any case, so a
+    sibling folder such as "Microsoft Edge Dev Beta" or "Microsoft Edge Dev
+    Dev:x" is not the folder; a positional with no scheme (example.com) or
+    another one after it is missed, which leaves the folder unnamed rather
+    than naming another one."""
     if not os.path.isabs(os.path.expanduser(value)):
         return False
     if debug_edge_profile(value) == folder:
         return True
     return positional and any(
         debug_edge_profile(value[:i]) == folder and
-        re.match(r"[A-Za-z][A-Za-z0-9+.-]*:", value[i + 1:])
+        re.match(r"(?i)(https?|file|about|edge|chrome|data|view-source|ftp):",
+                 value[i + 1:])
         for i, char in enumerate(value) if char == " ")
 
 
@@ -4301,9 +4304,10 @@ def everyday_edge_dev():
     --user-data-dir counts, as it does for Chromium. The folder is compared
     normalised, so ~/Library/Application Support/Microsoft Edge Dev/ is the
     default and ~/.edge-debug-profile-old is not; the default followed by a
-    space and a URL (by its scheme) is still the default, and followed by a
-    space and anything else (Microsoft Edge Dev Beta) is not. The debug
-    profile is compared whole."""
+    space and a URL (by its scheme: http, https, file, about, edge, chrome,
+    data, view-source or ftp) is still the default, and followed by a space
+    and anything else (Microsoft Edge Dev Beta, Microsoft Edge Dev C:\\x) is
+    not. The debug profile is compared whole."""
     try:
         out = subprocess.run(["ps", "-axo", "pid=,args="], stdin=subprocess.DEVNULL,
                              capture_output=True, text=True, timeout=5, check=True).stdout

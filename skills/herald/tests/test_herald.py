@@ -3019,6 +3019,14 @@ class DebugEdge(unittest.TestCase):
             ("%s --user-data-dir=%s Beta/Profile" % (exe, default), False),
             ("%s --user-data-dir=%s Beta --no-first-run" % (exe, default), False),
             ("%s --user-data-dir=%s 2" % (exe, default), False),
+            # Only schemes Chromium opens count as a URL: a sibling folder
+            # whose suffix merely has a colon is another folder.
+            ("%s --user-data-dir=%s C:\\x" % (exe, default), False),
+            ("%s --user-data-dir=%s Dev:x" % (exe, default), False),
+            ("%s --user-data-dir=%s Beta: old" % (exe, default), False),
+            ("%s --user-data-dir=%s x:y/Profile" % (exe, default), False),
+            ("%s --user-data-dir=%s edge://settings" % (exe, default), True),
+            ("%s --user-data-dir=%s HTTP://X" % (exe, default), True),
             # Chromium takes the last --user-data-dir, and so does herald.
             ("%s --user-data-dir=%s --user-data-dir=%s" % (exe, reeve_profile, default), True),
             ("%s --user-data-dir=%s --user-data-dir=%s" % (exe, default, reeve_profile), False),
