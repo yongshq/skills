@@ -29,6 +29,7 @@ titled NAME.
 See herald.md for the Markdown conventions and the payload schema.
 """
 
+import base64
 import contextlib
 import glob
 import hashlib
@@ -42,6 +43,8 @@ import platform
 import plistlib
 import re
 import shutil
+import socket
+import struct
 import subprocess
 import sys
 import textwrap
@@ -4356,6 +4359,25 @@ def open_in_debug_edge(url):
     return "%s (%s)" % (EDGE_DEV, said), "debug"
 
 
+def takes_debug_profile(chrome):
+    """Whether launch gives this browser command the debug profile. The debug
+    profile is a Chrome user-data-dir: only chrome.exe gets it. Any other
+    browser (msedge.exe, a Linux command) opens bare and the state records the
+    profile as not debug."""
+    return re.split(r"[\\/]", chrome)[-1].lower() == "chrome.exe"
+
+
+def opens_in_debug_browser(route):
+    """Whether launch, given this (browser, why) route, opens into the browser
+    on the debug port: the debug Edge Dev on macOS, chrome.exe with the debug
+    profile elsewhere. Only then are the port's tabs the ones it opens into."""
+    browser, why = route
+    if MAC:
+        return uses_debug_edge(browser, why)
+    chrome = browser or fallback_chrome(why)
+    return bool(chrome) and takes_debug_profile(chrome)
+
+
 def launch(url, target, seen, default=True, route=None):
     """Open url in the herald browser: the one resolve_browser picks, or
     `route`, its (browser, why) when the caller already has it.
@@ -4400,11 +4422,7 @@ def launch(url, target, seen, default=True, route=None):
 
     chrome = browser or fallback_chrome(why)
     if chrome:
-        # The debug profile is a Chrome user-data-dir: only chrome.exe gets
-        # it. Any other browser (msedge.exe, a Linux command) opens bare and
-        # the state records the profile as not debug.
-        is_chrome = re.split(r"[\\/]", chrome)[-1].lower() == "chrome.exe"
-        profile_args = debug_profile_args() if is_chrome else []
+        profile_args = debug_profile_args() if takes_debug_profile(chrome) else []
         try:
             subprocess.Popen([chrome] + profile_args + [url],
                              start_new_session=True, **quiet)
@@ -4544,9 +4562,159 @@ def extensions_page(browser=None):
     return "chrome://extensions"
 
 
+# One tab per dev server. Before opening, a debug browser is asked for its
+# tabs, and one already on the server's origin (scheme, host and port: any
+# path, query or hash, with or without the herald-group marker) is brought
+# forward and, when it shows another URL, sent to the one asked for, marker
+# included, so the extension groups it as it would a new tab. localhost and
+# 127.0.0.1 are different origins, as the browser sees them. Only the debug
+# browser can be asked; anywhere else, and when its port does not answer, a
+# new tab opens as before, and the extension closes it when its group already
+# holds a tab on that origin.
+DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def url_origin(url):
+    """(scheme, host, port) of an http(s) URL, the port explicit or the
+    scheme's default, or None for any other URL."""
+    try:
+        parts = urllib.parse.urlsplit(url or "")
+        scheme, host, port = parts.scheme.lower(), parts.hostname, parts.port
+    except ValueError:
+        return None
+    if scheme not in DEFAULT_PORTS or not host:
+        return None
+    return scheme, host, port or DEFAULT_PORTS[scheme]
+
+
+def same_url(a, b):
+    """Whether two http(s) URLs name the same page: same origin, path (an
+    empty one is /), query and hash."""
+    pa, pb = urllib.parse.urlsplit(a or ""), urllib.parse.urlsplit(b or "")
+    return (url_origin(a) is not None and url_origin(a) == url_origin(b)
+            and (pa.path or "/", pa.query, pa.fragment) == (pb.path or "/", pb.query, pb.fragment))
+
+
+def find_dev_tab(targets, url):
+    """The debug browser's tab on url's origin, or None: one already showing
+    url first, else the first listed."""
+    origin = url_origin(url)
+    tabs = [t for t in targets if isinstance(t, dict) and t.get("type") == "page"
+            and origin is not None and url_origin(t.get("url", "")) == origin]
+    return next((t for t in tabs if same_url(t.get("url"), url)), tabs[0] if tabs else None)
+
+
+def cdp_call(tab, method, params, timeout=3):
+    """Send one DevTools protocol command to a debug browser tab over its
+    websocket and return its result, or raise OSError. Standard library
+    only: a minimal client (one masked text frame out, frames read until the
+    reply), enough for one command. No Origin header is sent, so a browser
+    that checks --remote-allow-origins lets it in."""
+    path = "/devtools/page/" + urllib.parse.quote(str(tab.get("id") or ""), safe="")
+    if path.endswith("/"):
+        raise OSError("the tab has no id")
+    with socket.create_connection(("127.0.0.1", int(DEBUG_PORT)), timeout=timeout) as sock:
+        key = base64.b64encode(os.urandom(16)).decode("ascii")
+        sock.sendall(("GET %s HTTP/1.1\r\nHost: 127.0.0.1:%s\r\nUpgrade: websocket\r\n"
+                      "Connection: Upgrade\r\nSec-WebSocket-Key: %s\r\n"
+                      "Sec-WebSocket-Version: 13\r\n\r\n" % (path, DEBUG_PORT, key)).encode("ascii"))
+        head = b""
+        while b"\r\n\r\n" not in head:
+            chunk = sock.recv(4096)
+            if not chunk:
+                raise OSError("the debug port closed the connection")
+            head += chunk
+        head, rest = head.split(b"\r\n\r\n", 1)
+        if b" 101 " not in head.split(b"\r\n", 1)[0]:
+            raise OSError("the debug port refused the websocket: %s"
+                          % head.split(b"\r\n", 1)[0].decode("latin-1"))
+        data = json.dumps({"id": 1, "method": method, "params": params}).encode("utf-8")
+        mask = os.urandom(4)
+        size = len(data)
+        frame = bytearray([0x81])
+        if size < 126:
+            frame.append(0x80 | size)
+        elif size < 65536:
+            frame += bytes([0x80 | 126]) + struct.pack("!H", size)
+        else:
+            frame += bytes([0x80 | 127]) + struct.pack("!Q", size)
+        frame += mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+        sock.sendall(bytes(frame))
+
+        buf = bytearray(rest)
+
+        def take(n):
+            while len(buf) < n:
+                chunk = sock.recv(65536)
+                if not chunk:
+                    raise OSError("the debug port closed the connection")
+                buf.extend(chunk)
+            out = bytes(buf[:n])
+            del buf[:n]
+            return out
+
+        while True:
+            first, second = take(2)
+            size = second & 0x7F
+            if size == 126:
+                size = struct.unpack("!H", take(2))[0]
+            elif size == 127:
+                size = struct.unpack("!Q", take(8))[0]
+            payload = take(size)
+            if first & 0x0F == 0x8:
+                raise OSError("the debug port closed the websocket")
+            if first & 0x0F != 0x1:
+                continue
+            try:
+                reply = json.loads(payload.decode("utf-8"))
+            except ValueError:
+                continue
+            if isinstance(reply, dict) and reply.get("id") == 1:
+                if "error" in reply:
+                    raise OSError("%s failed: %s" % (method, reply["error"]))
+                return reply.get("result") or {}
+
+
+def reuse_dev_tab(url, route):
+    """A tab already open on url's origin in the debug browser, brought
+    forward and sent to url when it shows another page: the line to print,
+    or None when there is none to reuse (the port does not answer, no tab is
+    on that origin, or it could not be sent to url) and a new tab should
+    open as before."""
+    if not opens_in_debug_browser(route):
+        return None
+    targets = debug_targets()
+    tab = find_dev_tab(targets, url) if targets is not None else None
+    if tab is None:
+        return None
+    if uses_debug_edge(*route):
+        # As for herald pages: a browser listing the tab on the port is not
+        # yet known to be the debug Edge Dev until edge-debug says so.
+        try:
+            start_debug_edge()
+        except DebugEdgeError as e:
+            refuse_debug_edge(url, e)
+    before = tab.get("url", "")
+    if same_url(before, url):
+        activate(tab)
+        return ("herald: reused the tab already open on %s (found in the debug browser on port "
+                "%s); brought it forward. No second tab opened." % (url, DEBUG_PORT))
+    try:
+        cdp_call(tab, "Page.navigate", {"url": url})
+    except (OSError, ValueError) as e:
+        warn("found a tab on %s in the debug browser but could not send it to %s (%s); "
+             "opening a new tab" % (before, url, e))
+        return None
+    activate(tab)
+    return ("herald: reused the tab already open on this dev server (found in the debug browser "
+            "on port %s, was %s); sent it here and brought it forward. No second tab opened."
+            % (DEBUG_PORT, before))
+
+
 def open_url(url, group=None):
     """--open-url: a dev server's page in the herald browser, in a tab group
-    named `group` when the extension is loaded."""
+    named `group` when the extension is loaded. A tab already open on the
+    same origin in the debug browser is reused: see reuse_dev_tab."""
     parts = urllib.parse.urlsplit(url)
     if parts.scheme.lower() not in ("http", "https") or not parts.netloc:
         sys.exit("herald: --open-url takes an http(s) URL, e.g. http://localhost:5173/#/")
@@ -4564,6 +4732,11 @@ def open_url(url, group=None):
             group = None
     # Resolved once and passed on: a bad pick or config.json warns once.
     route = resolve_browser()
+    reused = reuse_dev_tab(url, route)
+    if reused is not None:
+        print(url)
+        print(reused)
+        return
     opener, _ = launch(url, url, lambda: False, default=False, route=route)
     if opener is None:
         browser, why = route

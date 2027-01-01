@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Herald tab group",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "Gathers every herald page into one browser window, inside one tab group titled \"Herald Artifacts\", and each local dev server herald opens into a tab group named after its project.",
   "permissions": ["tabs", "tabGroups", "storage"],
   "host_permissions": ["file:///*"],

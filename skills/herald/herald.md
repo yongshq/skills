@@ -44,11 +44,22 @@ python3 <skill folder>/herald.py --open-url http://localhost:5173/#/ledger --gro
 
 - It opens in the herald browser (the same choice as pages, below), never the
   system default: if that browser cannot open it, it fails and says so.
+- One tab per dev server. When the herald browser is the debug one and its
+  port answers, a tab already open on the same origin (scheme, host and port;
+  any path, query or hash) is reused: brought forward and, when it shows
+  another URL, sent to the one asked for (marker included). No second tab
+  opens, and herald prints that it reused the tab and the URL it had before.
+  `localhost` and `127.0.0.1` are different origins. So to show another
+  screen of an app already open, run `--open-url` with that screen's URL:
+  never open one tab per screen. When no tab is on that origin, or the port
+  does not answer, a new tab opens as before.
 - `--group NAME` names the tab group, usually the project ("Chamberlain"). The
   tab group extension puts the tab in that group, one group per name with its
-  own fixed colour, and a route already open in the group is brought forward
-  instead of opened twice. A group with that name that already exists is always
-  used, in whatever window it is, and that window comes to the front. A new
+  own fixed colour, and a tab just opened on an origin the group already shows
+  is closed: the tab already there is brought forward and sent to the new
+  tab's route. A tab the user navigated is never closed. A group with that
+  name that already exists is always used, in whatever window it is, and that
+  window comes to the front. A new
   group is made in the user's most recently focused normal window, never the
   herald pages window, or in a new window when there is no other. Right after
   the extension is reloaded it has no focus order yet, and then picks the
@@ -322,9 +333,10 @@ drive their browser.
 4. In the extension's **Details**, turn on **Allow access to file URLs**.
 
 After a change to `extension/`, rerun step 1 and press the extension's reload
-icon. Dev server groups need version 1.4.1 or later (1.4.0 adds the window
+icon. Dev server groups need version 1.4.2 or later (1.4.0 adds the window
 choice and the `storage` permission for it, 1.4.1 the choice right after a
-reload); `--open-url --group` says so when the installed copy is older,
+reload, 1.4.2 one tab per dev server origin); `--open-url --group` says so
+when the installed copy is older,
 comparing versions as numbers.
 
 ### What a reload does to the user's edits

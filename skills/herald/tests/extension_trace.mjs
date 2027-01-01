@@ -63,6 +63,12 @@ function fakeChrome() {
       },
       async update(id, props) {
         const t = tabGet(id);
+        if (props.url !== undefined) {
+          // A navigation: the browser reports it as an update of the tab.
+          t.url = props.url;
+          t.navigations = (t.navigations || 0) + 1;
+          listeners.updated.forEach((f) => f(t.id, { url: props.url }, { ...t }));
+        }
         if (props.active) {
           for (const o of tabs) if (o.windowId === t.windowId) o.active = o.id === id;
           touch(t);
@@ -321,8 +327,9 @@ function groupNamed(env, title) {
 }
 
 // Trace 5: a dev server opens into a group named after its project, in the
-// window the user is working in; the next route reuses it; the same route
-// again is the tab already there.
+// window the user is working in. One tab per dev server: a new tab on another
+// route of the same origin is closed and the tab already there is sent to
+// that route; the same route again is the tab already there, not navigated.
 {
   const env = fakeChrome();
   const ctx = load(env.chrome);
@@ -338,49 +345,91 @@ function groupNamed(env, title) {
   assert.ok(COLORS.includes(s.group.color), "dev ledger: a Chrome group colour");
   assert.equal(s.members[0].url, LEDGER, "dev ledger: URL untouched, hash route kept");
   const color = s.group.color;
+  const app = s.members[0].id;
   console.log("dev ledger   -> window %d, group '%s' (%s), tabs %d", work, s.group.title, color, s.members.length);
 
   env.user.launch(ACCOUNTS);
   await ctx.__drain();
   s = groupNamed(env, "Chamberlain");
   assert.equal(s.groups.length, 1, "dev accounts: same group reused");
-  assert.equal(s.members.length, 2, "dev accounts: ledger and accounts grouped");
-  console.log("dev accounts -> group '%s' reused, tabs %d", s.group.title, s.members.length);
+  assert.equal(s.members.length, 1, "dev accounts: one tab per dev server");
+  assert.equal(s.members[0].id, app, "dev accounts: the tab already there is kept");
+  assert.equal(s.members[0].url, ACCOUNTS, "dev accounts: and sent to the new route");
+  assert.equal(s.members[0].active, true, "dev accounts: and focused");
+  assert.equal(env.tabs.filter((t) => t.url.startsWith("http://localhost:5173/")).length, 1,
+    "dev accounts: one tab on the origin in the whole browser");
+  console.log("dev accounts -> same tab sent to #/accounts, tabs %d", s.members.length);
 
-  // The same route again, with another query order: the ledger tab is focused
-  // and the new one closed.
-  env.user.launch("http://localhost:5173/?debug=1&herald-group=Chamberlain#/ledger");
+  // Another path on the same origin, no marker difference: still that tab.
+  env.user.launch("http://localhost:5173/settings?herald-group=Chamberlain");
   await ctx.__drain();
   s = groupNamed(env, "Chamberlain");
-  assert.equal(s.members.length, 2, "dev ledger again: no duplicate");
-  const ledgerTabs = env.tabs.filter((t) => t.url.endsWith("#/ledger"));
-  assert.equal(ledgerTabs.length, 1, "dev ledger again: one ledger tab in the browser");
-  assert.equal(ledgerTabs[0].active, true, "dev ledger again: the ledger tab is active");
-  console.log("dev ledger again -> deduped, ledger tab focused, tabs %d", s.members.length);
+  assert.equal(s.members.length, 1, "dev other path: one tab per dev server");
+  assert.equal(s.members[0].url, "http://localhost:5173/settings?herald-group=Chamberlain",
+    "dev other path: the tab sent there");
+  env.user.launch(ACCOUNTS);
+  await ctx.__drain();
 
-  // Another window has focus: the group stays one group, in its own window.
+  // The same route again, with another query order: the tab is focused, the
+  // new one closed, and the tab is not navigated (no reload under the user).
+  const before = env.tabs.find((t) => t.id === app).navigations;
+  env.user.launch("http://localhost:5173/?debug=1&herald-group=Chamberlain#/accounts");
+  await ctx.__drain();
+  s = groupNamed(env, "Chamberlain");
+  assert.equal(s.members.length, 1, "dev accounts again: no duplicate");
+  assert.equal(s.members[0].url, ACCOUNTS, "dev accounts again: not navigated");
+  assert.equal(env.tabs.find((t) => t.id === app).navigations, before, "dev accounts again: no navigation");
+  assert.equal(s.members[0].active, true, "dev accounts again: the tab is active");
+  console.log("dev accounts again -> deduped, not navigated, tabs %d", s.members.length);
+
+  // Another window has focus: the group stays one group, in its own window,
+  // and the new tab there collapses into the group's tab.
   const other = env.user.openWindow("https://news.example/");
   env.user.launch("http://localhost:5173/?herald-group=Chamberlain#/budget");
   await ctx.__drain();
   s = groupNamed(env, "Chamberlain");
   assert.equal(s.groups.length, 1, "dev from another window: still one group");
-  assert.equal(s.members.length, 3, "dev from another window: joined it");
-  assert.ok(s.members.every((t) => t.windowId === work), "dev from another window: moved to the group");
+  assert.equal(s.members.length, 1, "dev from another window: no second tab");
+  assert.ok(s.members[0].url.endsWith("#/budget"), "dev from another window: the group's tab sent there");
   assert.equal(env.windows.get(work).focused, true, "dev from another window: group window focused");
   assert.equal(env.tabs.filter((t) => t.windowId === other).length, 1, "dev from another window: other window untouched");
-  console.log("dev from window %d -> moved to group in window %d, tabs %d", other, work, s.members.length);
+  console.log("dev from window %d -> group's tab in window %d sent there, tabs %d", other, work, s.members.length);
+
+  // A tab already in use (the user typed the address in it, or followed a
+  // link) that navigates onto the dev server is never closed: it joins the
+  // group beside the other one.
+  env.user.focus(work);
+  const theirs = env.user.launch("https://mail.example/inbox");
+  await ctx.__drain();
+  env.user.navigate(theirs, LEDGER);
+  await ctx.__drain();
+  s = groupNamed(env, "Chamberlain");
+  assert.ok(env.tabs.some((t) => t.id === theirs), "navigated onto the origin: the tab stays");
+  assert.equal(s.members.length, 2, "navigated onto the origin: grouped beside the other");
+  assert.equal(env.tabs.find((t) => t.id === app).url.endsWith("#/budget"), true,
+    "navigated onto the origin: the other tab not sent anywhere");
 
   // In-app navigation in a grouped tab to a route its twin shows: no tab
   // closes. A tab the user dragged out and navigates is never closed either.
-  const budget = s.members.find((t) => t.url.endsWith("#/budget")).id;
-  env.user.navigate(budget, ACCOUNTS);
+  env.user.navigate(app, LEDGER);
   await ctx.__drain();
-  assert.ok(env.tabs.some((t) => t.id === budget), "in-app navigation: the tab stays");
-  env.user.ungroup(budget);
-  env.user.navigate(budget, LEDGER);
+  assert.ok(env.tabs.some((t) => t.id === app), "in-app navigation: the tab stays");
+  env.user.ungroup(app);
+  env.user.navigate(app, ACCOUNTS);
   await ctx.__drain();
-  assert.ok(env.tabs.some((t) => t.id === budget), "dragged out, navigated: the tab stays");
-  console.log("in-app navigation onto a twin's route -> no tab closed");
+  assert.ok(env.tabs.some((t) => t.id === app), "dragged out, navigated: the tab stays");
+  console.log("in-app navigation onto a twin's route or origin -> no tab closed");
+
+  // Other origins of the same project are their own tabs: another port, and
+  // 127.0.0.1 beside localhost.
+  env.user.launch("http://localhost:5174/?herald-group=Chamberlain#/ledger");
+  env.user.launch("http://127.0.0.1:5173/?herald-group=Chamberlain#/ledger");
+  await ctx.__drain();
+  s = groupNamed(env, "Chamberlain");
+  assert.ok(s.members.some((t) => t.url.startsWith("http://localhost:5174/")), "another port: its own tab");
+  assert.ok(s.members.some((t) => t.url.startsWith("http://127.0.0.1:5173/")), "127.0.0.1: its own tab");
+  assert.equal(s.members.length, 4, "other origins: grouped beside the two 5173 tabs");
+  console.log("another port, 127.0.0.1 -> their own tabs, tabs %d", s.members.length);
 
   // Another project: its own group, its own (stable) colour.
   env.user.focus(work);
@@ -472,9 +521,11 @@ for (const event of ["startup", "installed"]) {
   let ctx = load(env.chrome);
   env.user.openWindow("https://mail.example/");
   env.user.launch(LEDGER);
-  env.user.launch(ACCOUNTS);
+  // The user's own second tab on the app: opened elsewhere, navigated there.
+  const theirs = env.user.launch("https://mail.example/inbox");
   await ctx.__drain();
-  const theirs = env.tabs.find((t) => t.url === ACCOUNTS).id;
+  env.user.navigate(theirs, ACCOUNTS);
+  await ctx.__drain();
   env.user.navigate(theirs, LEDGER);
   await ctx.__drain();
   env.user.ungroup(theirs);
@@ -579,7 +630,8 @@ for (const event of ["startup", "installed"]) {
   const gid = await env.chrome.tabs.group({ tabIds: old.id, createProperties: { windowId: heraldWin } });
   await env.chrome.tabGroups.update(gid, { title: "Chamberlain", color: "red" });
   env.user.focus(work);
-  env.user.launch(ACCOUNTS);
+  // Another of the project's servers (another port, so not the same origin).
+  env.user.launch("http://localhost:5174/?herald-group=Chamberlain#/accounts");
   await ctx.__drain();
   const s = groupNamed(env, "Chamberlain");
   assert.equal(s.groups.length, 1, "9e: no second Chamberlain group");

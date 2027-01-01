@@ -85,6 +85,17 @@ const RULES = [
         return raw || "";
       }
     },
+    // One tab per dev server: a tab just opened on an origin (scheme, host
+    // and port) a grouped tab already shows is a twin too, whatever its route.
+    // The twin is kept and sent to the new tab's URL. localhost and 127.0.0.1
+    // are different origins.
+    appKey(raw) {
+      try {
+        return new URL(raw).origin;
+      } catch (e) {
+        return raw || "";
+      }
+    },
     // A new group opens in the window the user is working in, never the
     // herald pages window: a dev server is something they test beside their
     // work, not a pile of pages to set aside. See workWindow.
@@ -212,11 +223,18 @@ async function place(tabId, url, target, fresh) {
   if (group) {
     // A tab for this page is already in the group: show that one instead of
     // keeping a duplicate. It hot-reloads itself, so it is already current.
+    // A rule with an appKey (dev) also takes a tab on the same app, just
+    // opened on another route, and sends it to the new tab's URL; a tab on
+    // that very page comes first, so it is not sent anywhere.
     if (fresh || !rule.twinsOnlyWhenNew) {
-      const members = await chrome.tabs.query({ groupId: group.id });
-      const twin = members.find((t) => t.id !== tabId && rule.key(t.url) === rule.key(url));
+      const members = (await chrome.tabs.query({ groupId: group.id })).filter((t) => t.id !== tabId);
+      const twin = members.find((t) => rule.key(t.url) === rule.key(url))
+        || (fresh && rule.appKey && members.find((t) => rule.appKey(t.url) === rule.appKey(url)));
       if (twin) {
         await chrome.tabs.remove(tabId);
+        if (rule.key(twin.url) !== rule.key(url)) {
+          await chrome.tabs.update(twin.id, { url });
+        }
         await focus(twin.id, twin.windowId);
         return;
       }

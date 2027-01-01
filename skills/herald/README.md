@@ -175,7 +175,17 @@ choice and why, and whether the debug port answers.
 - **Dev servers.** `--open-url URL --group NAME` is how an agent opens a dev
   server for the user to test: always this, never a bare `open`. The URL opens
   in the same browser pages do, and never the system default: when that
-  browser cannot open it, the command fails. With `--group`, a local URL
+  browser cannot open it, the command fails. One tab per dev server: when
+  the herald browser is the debug one and its port answers, a tab already
+  open on the URL's origin (scheme, host and port, explicit or the scheme's
+  default; any path, query or hash, marker or not) is brought forward
+  (`/json/activate`) and, when its URL differs, sent to the one asked for
+  with `Page.navigate` over the tab's DevTools websocket (a minimal standard
+  library client). No new tab opens, and the output says the tab was reused
+  and what it showed before. `localhost` and `127.0.0.1` count as different
+  origins. No tab on that origin, a port that does not answer, a navigation
+  that fails, or a browser that is not the debug one: a new tab, as before.
+  With `--group`, a local URL
   (`localhost`, `127.0.0.1`, `[::1]`, `*.localhost`, `*.test`) gets a
   `herald-group=NAME` query parameter, placed before the hash
   (`http://localhost:5173/?herald-group=Chamberlain#/ledger`): dev apps route
@@ -192,9 +202,11 @@ choice and why, and whether the debug port answers.
   storage is cleared when the extension is reloaded or updated, so until the
   user focuses a window again, the other normal windows are ranked by their
   tabs' `lastAccessed` (the last time a tab became active in each). It closes
-  a new tab whose origin, path and hash route a tab in the group already
-  shows, bringing that one forward. A tab already in use that navigates onto
-  such a route is never closed, nor is one found on browser start or
+  a new tab whose origin (scheme, host and port) a tab in the group already
+  shows, bringing that one forward and sending it to the new tab's URL when
+  its route differs (one tab per dev server). A tab already in use that
+  navigates onto such an origin is never closed, nor is one found on browser
+  start or
   extension reload (a tab the user dragged out of the group comes back with
   the session). Another host opens ungrouped and unmarked. herald never
   claims the group as made: nothing it can read (the debug port lists the

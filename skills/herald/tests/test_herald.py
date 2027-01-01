@@ -10,6 +10,7 @@ install, or Windows Chrome from WSL), and skip otherwise. The extension trace
 needs node, and skips without.
 """
 
+import base64
 import contextlib
 import datetime
 import hashlib
@@ -3440,7 +3441,9 @@ class DevServerOpen(unittest.TestCase):
         self.calls = []
         self.saved = (herald.MAC, herald.CONFIG_FILE, herald.os.path.isdir, os.environ.get("HERALD_BROWSER"),
                       herald.subprocess.run, herald.subprocess.Popen, herald.extension_current,
-                      herald.find_chrome, herald.debug_profile_args)
+                      herald.find_chrome, herald.debug_profile_args, herald.debug_targets)
+        # Never the real debug port: no browser answers on it here.
+        herald.debug_targets = lambda: None
         isdir = os.path.isdir
         herald.MAC = True
         herald.CONFIG_FILE = os.path.join(self.dir, "config.json")
@@ -3461,7 +3464,7 @@ class DevServerOpen(unittest.TestCase):
     def tearDown(self):
         (herald.MAC, herald.CONFIG_FILE, herald.os.path.isdir, browser,
          herald.subprocess.run, herald.subprocess.Popen, herald.extension_current,
-         herald.find_chrome, herald.debug_profile_args) = self.saved
+         herald.find_chrome, herald.debug_profile_args, herald.debug_targets) = self.saved
         if browser is None:
             os.environ.pop("HERALD_BROWSER", None)
         else:
@@ -3747,12 +3750,13 @@ class DevServerOpen(unittest.TestCase):
             with open(path, "w", encoding="utf-8") as fh:
                 json.dump(manifest, fh)
             self.assertFalse(herald.extension_current(), "an older copy")
-            # Numbers, not strings, against this version (1.4.1): 1.10 is newer
+            # Numbers, not strings, against this version (1.4.2): 1.10 is newer
             # than 1.4, and a newer copy another checkout installed counts.
-            self.assertEqual(herald.extension_version(herald.EXTENSION_DIR), (1, 4, 1, 0))
-            for version, current in (("1.10.0", True), ("2.0", True), ("1.4.1", True),
-                                     ("1.4.1.0", True), ("1.4.1.1", True), ("1.4", False),
-                                     ("1.4.0.9", False), ("1.3.9", False), ("1.x", False),
+            self.assertEqual(herald.extension_version(herald.EXTENSION_DIR), (1, 4, 2, 0))
+            for version, current in (("1.10.0", True), ("2.0", True), ("1.4.2", True),
+                                     ("1.4.2.0", True), ("1.4.2.1", True), ("1.4", False),
+                                     ("1.4.1", False), ("1.4.1.9", False), ("1.3.9", False),
+                                     ("1.x", False),
                                      ("", False), ("1.2.3.4.5", False)):
                 manifest["version"] = version
                 with open(path, "w", encoding="utf-8") as fh:
@@ -3760,6 +3764,295 @@ class DevServerOpen(unittest.TestCase):
                 self.assertEqual(herald.extension_current(), current, version)
         finally:
             herald.WSL, herald.HERALD_HOME = saved
+
+
+class DevServerTabReuse(unittest.TestCase):
+    """One tab per dev server: a tab already open on the URL's origin in the
+    debug browser is brought forward and sent to the URL, never a second one.
+    No browser: the debug port's tab list, activate, the navigation and
+    launch are all stubs."""
+
+    MARKED = "http://localhost:5173/?herald-group=Chamberlain#/accounts"
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="herald-reuse-")
+        self.targets = []
+        self.activated, self.navigated, self.launched, self.edge_debug = [], [], [], []
+        self.nav_error = None
+        self.saved = (herald.MAC, herald.CONFIG_FILE, herald.os.path.isdir,
+                      os.environ.get("HERALD_BROWSER"), herald.debug_targets, herald.activate,
+                      herald.cdp_call, herald.launch, herald.start_debug_edge,
+                      herald.extension_current)
+        herald.MAC = True
+        herald.CONFIG_FILE = os.path.join(self.dir, "config.json")
+        isdir = os.path.isdir
+        # Edge Dev installed: the debug Edge Dev is the herald browser.
+        herald.os.path.isdir = lambda p: (p == "/Applications/Microsoft Edge Dev.app"
+                                          or (not p.endswith(".app") and isdir(p)))
+        os.environ.pop("HERALD_BROWSER", None)
+        herald.debug_targets = lambda: self.targets
+        herald.activate = lambda tab: self.activated.append(tab.get("id"))
+
+        def navigate(tab, method, params, timeout=3):
+            if self.nav_error:
+                raise self.nav_error
+            self.navigated.append((tab.get("id"), method, params))
+            return {"frameId": "F"}
+
+        herald.cdp_call = navigate
+
+        def launch(url, target, seen, default=True, route=None):
+            self.launched.append(url)
+            return "Microsoft Edge Dev (debug profile, port 9222)", "debug"
+
+        herald.launch = launch
+        herald.start_debug_edge = lambda: self.edge_debug.append(True)
+        herald.extension_current = lambda: True
+
+    def tearDown(self):
+        (herald.MAC, herald.CONFIG_FILE, herald.os.path.isdir, browser, herald.debug_targets,
+         herald.activate, herald.cdp_call, herald.launch, herald.start_debug_edge,
+         herald.extension_current) = self.saved
+        if browser is None:
+            os.environ.pop("HERALD_BROWSER", None)
+        else:
+            os.environ["HERALD_BROWSER"] = browser
+        shutil.rmtree(self.dir)
+
+    def open(self, url="http://localhost:5173/#/accounts", group="Chamberlain"):
+        try:
+            _, out, err = quiet(herald.open_url, url, group)
+        except SystemExit as e:
+            return e, None
+        return out, err
+
+    def tab(self, tid, url, kind="page"):
+        self.targets.append({"id": tid, "type": kind, "url": url})
+
+    def test_same_origin_other_path_is_reused_and_sent_to_the_url(self):
+        before = "http://localhost:5173/dashboard?herald-group=Chamberlain#/ledger"
+        self.tab("T1", before)
+        out, _ = self.open()
+        self.assertEqual(self.launched, [], "no new tab")
+        self.assertEqual(self.navigated, [("T1", "Page.navigate", {"url": self.MARKED})])
+        self.assertEqual(self.activated, ["T1"])
+        self.assertEqual(self.edge_debug, [True], "edge-debug vouches for the port first")
+        lines = out.splitlines()
+        self.assertEqual(lines[0], self.MARKED)
+        self.assertEqual(len(lines), 2, out)
+        self.assertIn("reused the tab already open on this dev server", lines[1])
+        self.assertIn("was %s" % before, lines[1])
+        self.assertIn("No second tab opened.", lines[1])
+
+    def test_same_origin_same_url_is_brought_forward_without_navigation(self):
+        self.tab("T1", self.MARKED)
+        out, _ = self.open()
+        self.assertEqual((self.launched, self.navigated, self.activated), ([], [], ["T1"]))
+        self.assertIn("reused the tab already open on %s" % self.MARKED, out)
+        # The browser's own spelling of the same page: a / for an empty path,
+        # a host in capitals and an explicit default port are the same URL.
+        self.targets[:] = []
+        self.activated.clear()
+        self.tab("T2", "http://localhost:5173/")
+        out, _ = self.open("http://LOCALHOST:5173", None)
+        self.assertEqual((self.launched, self.navigated, self.activated), ([], [], ["T2"]))
+        self.targets[:] = []
+        self.activated.clear()
+        self.tab("T3", "https://app.test/")
+        self.open("https://app.test:443/", None)
+        self.assertEqual((self.launched, self.navigated, self.activated), ([], [], ["T3"]))
+
+    def test_a_tab_on_the_very_url_wins_over_another_on_its_origin(self):
+        self.tab("T1", "http://localhost:5173/?herald-group=Chamberlain#/ledger")
+        self.tab("T2", self.MARKED)
+        self.open()
+        self.assertEqual((self.navigated, self.activated), ([], ["T2"]))
+
+    def test_another_origin_opens_a_new_tab(self):
+        for other in ("http://localhost:5174/#/accounts",        # another port
+                      "http://127.0.0.1:5173/#/accounts",        # another host, same machine
+                      "https://localhost:5173/#/accounts",       # another scheme
+                      "http://localhost/#/accounts"):            # the default port, 80
+            self.tab("T", other)
+        # Not a page: a worker on the same origin is not a tab.
+        self.tab("W", "http://localhost:5173/sw.js", kind="service_worker")
+        out, _ = self.open()
+        self.assertEqual(self.launched, [self.MARKED])
+        self.assertEqual((self.navigated, self.activated, self.edge_debug), ([], [], []))
+        self.assertNotIn("reused", out)
+
+    def test_default_port_matches_an_explicit_one(self):
+        self.tab("T1", "http://localhost/#/ledger")
+        self.open("http://localhost:80/#/accounts", None)
+        self.assertEqual(self.launched, [])
+        self.assertEqual(self.navigated, [("T1", "Page.navigate",
+                                           {"url": "http://localhost:80/#/accounts"})])
+
+    def test_no_debug_port_opens_a_new_tab(self):
+        self.targets = None
+        out, _ = self.open()
+        self.assertEqual(self.launched, [self.MARKED])
+        self.assertEqual((self.navigated, self.activated, self.edge_debug), ([], [], []))
+        self.assertIn("tab group 'Chamberlain' requested", out)
+
+    def test_the_marker_is_kept_on_the_url_the_tab_is_sent_to(self):
+        # A tab the user opened bare, with the app's own query: the tab is sent
+        # to the URL with the marker before the hash and the query kept.
+        self.tab("T1", "http://localhost:5173/")
+        self.open("http://localhost:5173/?debug=1#/accounts")
+        self.assertEqual(self.navigated, [("T1", "Page.navigate", {
+            "url": "http://localhost:5173/?debug=1&herald-group=Chamberlain#/accounts"})])
+        # Matched whatever the tab's own marker says: another group's name.
+        self.navigated.clear()
+        self.targets[:] = []
+        self.tab("T2", "http://localhost:5173/?herald-group=Other#/accounts")
+        self.open()
+        self.assertEqual(self.navigated, [("T2", "Page.navigate", {"url": self.MARKED})])
+        self.assertEqual(self.launched, [])
+
+    def test_other_routes_never_ask_the_port(self):
+        # HERALD_BROWSER (even Edge Dev) and plain Edge: as before, a new tab,
+        # the port's tabs not looked at.
+        self.tab("T1", self.MARKED)
+        herald.debug_targets = lambda: self.fail("only the debug browser's port is asked")
+        for env in ("Microsoft Edge Dev", "Microsoft Edge"):
+            os.environ["HERALD_BROWSER"] = env
+            self.open()
+        self.assertEqual(self.launched, [self.MARKED, self.MARKED])
+        # Elsewhere, a browser that is not chrome.exe gets no debug profile.
+        os.environ.pop("HERALD_BROWSER")
+        herald.MAC = False
+        saved = herald.find_chrome, herald.WSL
+        herald.find_chrome, herald.WSL = (lambda: "/usr/bin/google-chrome"), False
+        try:
+            self.open()
+        finally:
+            herald.find_chrome, herald.WSL = saved
+        self.assertEqual(len(self.launched), 3)
+        self.assertEqual((self.navigated, self.activated), ([], []))
+
+    def test_wsl_chrome_with_the_debug_profile_is_asked_too(self):
+        herald.MAC = False
+        saved = herald.find_chrome, herald.WSL
+        herald.find_chrome, herald.WSL = (lambda: "/mnt/c/Chrome/chrome.exe"), False
+        self.tab("T1", "http://localhost:5173/#/ledger")
+        try:
+            self.open()
+        finally:
+            herald.find_chrome, herald.WSL = saved
+        self.assertEqual(self.launched, [])
+        self.assertEqual(self.activated, ["T1"])
+        self.assertEqual(self.edge_debug, [], "edge-debug is the macOS Edge Dev route only")
+
+    def test_a_navigation_that_fails_opens_a_new_tab(self):
+        self.tab("T1", "http://localhost:5173/#/ledger")
+        self.nav_error = OSError("the debug port refused the websocket")
+        out, err = self.open()
+        self.assertEqual(self.launched, [self.MARKED])
+        self.assertEqual(self.activated, [])
+        self.assertIn("could not send it to %s" % self.MARKED, err)
+        self.assertIn("opening a new tab", err)
+
+    def test_a_port_edge_debug_refuses_brings_nothing_forward(self):
+        self.tab("T1", "http://localhost:5173/#/ledger")
+
+        def refuse():
+            raise herald.DebugEdgeError("another browser holds port 9222")
+
+        herald.start_debug_edge = refuse
+        failed, _ = self.open()
+        self.assertIsInstance(failed, SystemExit)
+        self.assertIn("another browser holds port 9222", str(failed))
+        self.assertEqual((self.launched, self.navigated, self.activated), ([], [], []))
+
+
+class StubDevtoolsSocket:
+    """One DevTools page websocket on a local port: answers the handshake,
+    reads one masked text frame, sends an event first and then the reply."""
+
+    def __init__(self, reply):
+        self.reply, self.got, self.path = reply, [], None
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(1)
+        self.port = self.sock.getsockname()[1]
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    @staticmethod
+    def frame(data):
+        data = data.encode("utf-8")
+        head = bytes([0x81, len(data)]) if len(data) < 126 else (
+            bytes([0x81, 126]) + struct.pack("!H", len(data)))
+        return head + data
+
+    def serve(self):
+        conn, _ = self.sock.accept()
+        with conn:
+            head = b""
+            while b"\r\n\r\n" not in head:
+                head += conn.recv(4096)
+            lines = head.decode("latin-1").split("\r\n")
+            self.path = lines[0].split(" ")[1]
+            key = next(l.split(":", 1)[1].strip() for l in lines
+                       if l.lower().startswith("sec-websocket-key:"))
+            accept = base64.b64encode(hashlib.sha1(
+                (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+            conn.sendall(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+                          "Connection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n"
+                          % accept).encode())
+            first, second = conn.recv(1)[0], conn.recv(1)[0]
+            size = second & 0x7F
+            if size == 126:
+                size = struct.unpack("!H", conn.recv(2))[0]
+            mask = conn.recv(4)
+            data = b""
+            while len(data) < size:
+                data += conn.recv(size - len(data))
+            self.got.append((first, second & 0x80,
+                             json.loads(bytes(b ^ mask[i % 4] for i, b in enumerate(data)))))
+            conn.sendall(self.frame('{"method": "Page.frameStartedLoading", "params": {}}'))
+            conn.sendall(self.frame(json.dumps(self.reply)))
+
+    def close(self):
+        self.sock.close()
+
+
+class CdpCall(unittest.TestCase):
+    """cdp_call speaks just enough websocket to send one command to a tab."""
+
+    def setUp(self):
+        self.saved = herald.DEBUG_PORT
+
+    def tearDown(self):
+        herald.DEBUG_PORT = self.saved
+
+    def test_it_sends_a_masked_command_and_returns_its_reply(self):
+        stub = StubDevtoolsSocket({"id": 1, "result": {"frameId": "F1"}})
+        herald.DEBUG_PORT = str(stub.port)
+        try:
+            url = "http://localhost:5173/?herald-group=Chamberlain#/accounts"
+            result = herald.cdp_call({"id": "AB CD"}, "Page.navigate", {"url": url})
+        finally:
+            stub.close()
+        self.assertEqual(result, {"frameId": "F1"})
+        self.assertEqual(stub.path, "/devtools/page/AB%20CD")
+        first, masked, sent = stub.got[0]
+        self.assertEqual((first, masked), (0x81, 0x80), "one final text frame, masked")
+        self.assertEqual(sent, {"id": 1, "method": "Page.navigate", "params": {"url": url}})
+
+    def test_an_error_reply_or_a_closed_port_raises(self):
+        stub = StubDevtoolsSocket({"id": 1, "error": {"code": -32000, "message": "nope"}})
+        herald.DEBUG_PORT = str(stub.port)
+        try:
+            with self.assertRaises(OSError):
+                herald.cdp_call({"id": "T"}, "Page.navigate", {"url": "http://localhost/"})
+        finally:
+            stub.close()
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            herald.DEBUG_PORT = str(s.getsockname()[1])
+        with self.assertRaises(OSError):
+            herald.cdp_call({"id": "T"}, "Page.navigate", {"url": "http://localhost/"})
 
 
 class DevServerCli(unittest.TestCase):
