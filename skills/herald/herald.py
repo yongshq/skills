@@ -4562,8 +4562,9 @@ def extensions_page(browser=None):
     return "chrome://extensions"
 
 
-# One tab per dev server. Before opening, a debug browser is asked for its
-# tabs, and one already on the server's origin (scheme, host and port: any
+# One tab per dev server. Before opening a local dev server's URL (the hosts
+# is_dev_host names; with or without --group), a debug browser is asked for
+# its tabs, and one already on the server's origin (scheme, host and port: any
 # path, query or hash, with or without the herald-group marker) is brought
 # forward and, when it shows another URL, sent to the one asked for, marker
 # included, so the extension groups it as it would a new tab. localhost and
@@ -4595,13 +4596,27 @@ def same_url(a, b):
             and (pa.path or "/", pa.query, pa.fragment) == (pb.path or "/", pb.query, pb.fragment))
 
 
+def url_group(url):
+    """The herald-group value on url's query, or None when it carries none."""
+    try:
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(url or "").query)
+    except ValueError:
+        return None
+    return (query.get(GROUP_PARAM) or [None])[0]
+
+
 def find_dev_tab(targets, url):
-    """The debug browser's tab on url's origin, or None: one already showing
-    url first, else the first listed."""
+    """The debug browser's tab on url's origin, or None. Among several, one
+    already showing url first, then one carrying url's herald-group marker
+    (the grouped tab, not a bare one the user opened beside it), then the
+    first listed: the list's order is the browser's, not documented."""
     origin = url_origin(url)
     tabs = [t for t in targets if isinstance(t, dict) and t.get("type") == "page"
             and origin is not None and url_origin(t.get("url", "")) == origin]
-    return next((t for t in tabs if same_url(t.get("url"), url)), tabs[0] if tabs else None)
+    group = url_group(url)
+    return (next((t for t in tabs if same_url(t.get("url"), url)), None)
+            or next((t for t in tabs if group and url_group(t.get("url")) == group), None)
+            or (tabs[0] if tabs else None))
 
 
 def cdp_call(tab, method, params, timeout=3):
@@ -4699,6 +4714,11 @@ def reuse_dev_tab(url, route):
         activate(tab)
         return ("herald: reused the tab already open on %s (found in the debug browser on port "
                 "%s); brought it forward. No second tab opened." % (url, DEBUG_PORT))
+    # A page holding a "Leave site?" dialog (a beforeunload guard, in a headed
+    # browser) may not answer the navigation before the timeout: then this
+    # falls back to a new tab, as any failed navigation does. Under WSL NAT
+    # networking the port is not reachable here at all, so this always fails
+    # there and a new tab opens.
     try:
         cdp_call(tab, "Page.navigate", {"url": url})
     except (OSError, ValueError) as e:
@@ -4732,10 +4752,17 @@ def open_url(url, group=None):
             group = None
     # Resolved once and passed on: a bad pick or config.json warns once.
     route = resolve_browser()
-    reused = reuse_dev_tab(url, route)
+    # Only a local dev server's tab is reused, with or without a group: a tab
+    # on any other host (a review half written on a code host) is the user's
+    # and is never sent elsewhere, so such a URL opens a new tab as before.
+    reused = reuse_dev_tab(url, route) if is_dev_host(parts.hostname) else None
     if reused is not None:
         print(url)
         print(reused)
+        if group:
+            # Reuse happens only in the debug browser: Edge Dev on macOS,
+            # chrome.exe elsewhere.
+            report_grouping("reused the tab", group, route[0] or "chrome.exe")
         return
     opener, _ = launch(url, url, lambda: False, default=False, route=route)
     if opener is None:
@@ -4766,8 +4793,16 @@ def open_url(url, group=None):
     if not group:
         print("herald: opened in %s" % opener)
         return
+    report_grouping("opened in %s" % opener, group, opener)
+
+
+def report_grouping(done, group, browser):
+    """The line or two after a dev server's tab was opened or reused in
+    `browser` with a group asked for: whether the extension that groups it
+    is installed, and if not, how to get it. `done` says what happened to the
+    tab ("opened in Microsoft Edge Dev ...")."""
     ours = extension_version(EXTENSION_DIR) or (0, 0, 0)
-    page = extensions_page(opener)
+    page = extensions_page(browser)
     if extension_current():
         # A current copy on disk is not proof the browser runs it: nothing
         # here can read the version the browser has loaded (the debug port
@@ -4776,14 +4811,14 @@ def open_url(url, group=None):
         # claimed, and the reload step rides along on the same line. No
         # version number either: ours is this checkout's source, and the copy
         # installed can be a newer one another checkout put there.
-        print("herald: opened in %s, tab group '%s' requested (a current copy of the extension "
+        print("herald: %s, tab group '%s' requested (a current copy of the extension "
               "installed, loaded copy unconfirmed: if not reloaded since installing, press its "
-              "reload icon on %s)" % (opener, group, page))
+              "reload icon on %s)" % (done, group, page))
         return
     # The installed copy is missing or older: the tab is there, ungrouped,
     # and one line says both ways to get the rule: install it, or reload a
     # stale copy.
-    print("herald: opened in %s; grouping into '%s' not confirmed" % (opener, group))
+    print("herald: %s; grouping into '%s' not confirmed" % (done, group))
     print("herald: grouping needs the tab group extension %d.%d.%d or newer: run `python3 %s "
           "--install-extension`, then in %s Load unpacked the folder it prints (first "
           "time), or press the extension's reload icon there (already loaded)."

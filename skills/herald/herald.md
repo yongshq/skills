@@ -44,20 +44,31 @@ python3 <skill folder>/herald.py --open-url http://localhost:5173/#/ledger --gro
 
 - It opens in the herald browser (the same choice as pages, below), never the
   system default: if that browser cannot open it, it fails and says so.
-- One tab per dev server. When the herald browser is the debug one and its
-  port answers, a tab already open on the same origin (scheme, host and port;
-  any path, query or hash) is reused: brought forward and, when it shows
-  another URL, sent to the one asked for (marker included). No second tab
-  opens, and herald prints that it reused the tab and the URL it had before.
-  `localhost` and `127.0.0.1` are different origins. So to show another
-  screen of an app already open, run `--open-url` with that screen's URL:
-  never open one tab per screen. When no tab is on that origin, or the port
-  does not answer, a new tab opens as before.
+- One tab per dev server. For a local dev server's URL (the hosts listed
+  below), with or without `--group`, when the herald browser is the debug one
+  and its port answers, a tab already open on the same origin (scheme, host
+  and port; any path, query or hash) is reused: brought forward and, when it
+  shows another URL, sent to the one asked for (marker included). Among
+  several such tabs, one on that very URL comes first, then one carrying the
+  same `herald-group` name, then any. No second tab opens, and herald prints
+  that it reused the tab and the URL it had before (with `--group`, then the
+  same extension line as for a new tab). `localhost` and `127.0.0.1` are
+  different origins. So to show another screen of an app already open, run
+  `--open-url` with that screen's URL: never open one tab per screen. Any
+  other host is never reused: its URL opens a new tab, so a tab the user has
+  open on, say, a code host is never sent elsewhere. When no tab is on that
+  origin, the port does not answer, or the navigation fails, a new tab opens
+  as before. A page holding a "Leave site?" dialog may hold up the navigation
+  past its timeout, and then herald opens a new tab. Under WSL NAT networking
+  herald cannot reach the port to navigate, so a tab on another URL is never
+  sent there and a new tab always opens.
 - `--group NAME` names the tab group, usually the project ("Chamberlain"). The
   tab group extension puts the tab in that group, one group per name with its
   own fixed colour, and a tab just opened on an origin the group already shows
   is closed: the tab already there is brought forward and sent to the new
-  tab's route. A tab the user navigated is never closed. A group with that
+  tab's route. A tab the user opened from the page (Cmd-click, middle-click,
+  or the app's `window.open`) has an opener and is theirs: it is kept beside
+  the other, as is a tab the user navigated. A group with that
   name that already exists is always used, in whatever window it is, and that
   window comes to the front. A new
   group is made in the user's most recently focused normal window, never the
@@ -333,9 +344,10 @@ drive their browser.
 4. In the extension's **Details**, turn on **Allow access to file URLs**.
 
 After a change to `extension/`, rerun step 1 and press the extension's reload
-icon. Dev server groups need version 1.4.2 or later (1.4.0 adds the window
+icon. Dev server groups need version 1.4.3 or later (1.4.0 adds the window
 choice and the `storage` permission for it, 1.4.1 the choice right after a
-reload, 1.4.2 one tab per dev server origin); `--open-url --group` says so
+reload, 1.4.2 one tab per dev server origin, 1.4.3 keeping tabs the user
+opened from the page); `--open-url --group` says so
 when the installed copy is older,
 comparing versions as numbers.
 

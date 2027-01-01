@@ -47,9 +47,10 @@ the payload to the session scratchpad and pass its path.
 
 A dev server the user wants to test always opens with `--open-url URL --group
 <project>`, never a bare `open`: see "A dev server for the user to test" in
-`herald.md`. It keeps one tab per dev server: a tab already open on the same
-origin is reused and sent to the URL, so another screen of an open app is the
-same command with that screen's URL, never a second tab.
+`herald.md`. It keeps one tab per dev server, with or without `--group`: a
+tab already open on the same local origin is reused and sent to the URL, so
+another screen of an open app is the same command with that screen's URL,
+never a second tab. A URL on any other host always opens a new tab.
 
 Use `Write`/`Edit` to update the markdown and `Bash` to run `herald.py`. Never
 write or edit the generated HTML.

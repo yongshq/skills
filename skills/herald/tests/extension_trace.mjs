@@ -165,6 +165,18 @@ function fakeChrome() {
       listeners.updated.forEach((f) => f(tab.id, { url }, { ...tab }));
       return tab.id;
     },
+    // What a Cmd-click, a middle-click or the page's window.open does: a new
+    // tab beside its opener, in the opener's window, with openerTabId set.
+    // herald's own tabs (the command line, the debug port) have no opener.
+    openFromPage(openerId, url) {
+      const opener = tabGet(openerId);
+      const tab = { id: nextId++, windowId: opener.windowId, url: "", groupId: -1, active: false, openerTabId: openerId };
+      tabs.push(tab);
+      listeners.created.forEach((f) => f({ ...tab, pendingUrl: url }));
+      tab.url = url;
+      listeners.updated.forEach((f) => f(tab.id, { url }, { ...tab }));
+      return tab.id;
+    },
     // A navigation inside an open tab (a hash route, a reload): no new tab,
     // only an update.
     navigate(id, url) {
@@ -408,6 +420,32 @@ function groupNamed(env, title) {
   assert.equal(s.members.length, 2, "navigated onto the origin: grouped beside the other");
   assert.equal(env.tabs.find((t) => t.id === app).url.endsWith("#/budget"), true,
     "navigated onto the origin: the other tab not sent anywhere");
+
+  // A tab the user opened from the page (Cmd-click or middle-click on an
+  // in-app link, or the app's window.open) to another route: it carries the
+  // marker and is just opened, but it has an opener, so it is theirs. It is
+  // kept and grouped beside the one it came from, and that one stays put.
+  const navBefore = env.tabs.find((t) => t.id === app).navigations;
+  const count = groupNamed(env, "Chamberlain").members.length;
+  const clicked = env.user.openFromPage(app, ACCOUNTS);
+  await ctx.__drain();
+  s = groupNamed(env, "Chamberlain");
+  assert.ok(env.tabs.some((t) => t.id === clicked), "opened from the page: the user's new tab stays");
+  assert.ok(s.members.some((t) => t.id === clicked), "opened from the page: grouped beside the other");
+  assert.equal(s.members.length, count + 1, "opened from the page: one more tab in the group");
+  assert.ok(env.tabs.find((t) => t.id === app).url.endsWith("#/budget"),
+    "opened from the page: the tab it came from not sent anywhere");
+  assert.equal(env.tabs.find((t) => t.id === app).navigations, navBefore,
+    "opened from the page: no navigation of the tab it came from");
+  console.log("opened from the page -> kept beside the other, tabs %d", s.members.length);
+  // A herald open of the same route right after still collapses into a tab
+  // already there: no opener, so it is herald's.
+  env.user.focus(work);
+  const total = env.tabs.length;
+  env.user.launch("http://localhost:5173/?herald-group=Chamberlain#/reports");
+  await ctx.__drain();
+  assert.equal(env.tabs.length, total, "herald open after: no tab added");
+  await env.chrome.tabs.remove(clicked); // the user closes it again
 
   // In-app navigation in a grouped tab to a route its twin shows: no tab
   // closes. A tab the user dragged out and navigates is never closed either.

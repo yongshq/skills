@@ -3750,12 +3750,12 @@ class DevServerOpen(unittest.TestCase):
             with open(path, "w", encoding="utf-8") as fh:
                 json.dump(manifest, fh)
             self.assertFalse(herald.extension_current(), "an older copy")
-            # Numbers, not strings, against this version (1.4.2): 1.10 is newer
+            # Numbers, not strings, against this version (1.4.3): 1.10 is newer
             # than 1.4, and a newer copy another checkout installed counts.
-            self.assertEqual(herald.extension_version(herald.EXTENSION_DIR), (1, 4, 2, 0))
-            for version, current in (("1.10.0", True), ("2.0", True), ("1.4.2", True),
-                                     ("1.4.2.0", True), ("1.4.2.1", True), ("1.4", False),
-                                     ("1.4.1", False), ("1.4.1.9", False), ("1.3.9", False),
+            self.assertEqual(herald.extension_version(herald.EXTENSION_DIR), (1, 4, 3, 0))
+            for version, current in (("1.10.0", True), ("2.0", True), ("1.4.3", True),
+                                     ("1.4.3.0", True), ("1.4.3.1", True), ("1.4", False),
+                                     ("1.4.2", False), ("1.4.2.9", False), ("1.3.9", False),
                                      ("1.x", False),
                                      ("", False), ("1.2.3.4.5", False)):
                 manifest["version"] = version
@@ -3839,7 +3839,7 @@ class DevServerTabReuse(unittest.TestCase):
         self.assertEqual(self.edge_debug, [True], "edge-debug vouches for the port first")
         lines = out.splitlines()
         self.assertEqual(lines[0], self.MARKED)
-        self.assertEqual(len(lines), 2, out)
+        self.assertEqual(len(lines), 3, out)  # then the extension line: see below
         self.assertIn("reused the tab already open on this dev server", lines[1])
         self.assertIn("was %s" % before, lines[1])
         self.assertIn("No second tab opened.", lines[1])
@@ -3867,6 +3867,64 @@ class DevServerTabReuse(unittest.TestCase):
         self.tab("T2", self.MARKED)
         self.open()
         self.assertEqual((self.navigated, self.activated), ([], ["T2"]))
+
+    def test_a_non_dev_host_is_never_reused(self):
+        # The user's tab on a code host, a review half written in it: another
+        # page of that host opens a new tab (ungrouped, as before) and the
+        # user's tab is neither sent anywhere nor brought forward.
+        self.tab("T1", "https://github.com/org/repo/pull/5")
+        herald.debug_targets = lambda: self.fail("a non-dev host never asks the port")
+        for group in (None, "Chamberlain"):
+            out, err = self.open("https://github.com/org/repo/issues/9", group)
+            self.assertNotIn("reused", out)
+        self.assertEqual(self.launched, ["https://github.com/org/repo/issues/9"] * 2)
+        self.assertEqual((self.navigated, self.activated, self.edge_debug), ([], [], []))
+        self.assertIn("opening it ungrouped", err)
+
+    def test_the_grouped_tab_wins_over_a_bare_one_on_its_origin(self):
+        # The user's bare tab listed first (the port lists the newest first),
+        # the grouped one after it: the grouped one is sent, not the bare one.
+        self.tab("T1", "http://localhost:5173/#/settings")
+        self.tab("T2", "http://localhost:5173/?herald-group=Chamberlain#/ledger")
+        self.open()
+        self.assertEqual(self.navigated, [("T2", "Page.navigate", {"url": self.MARKED})])
+        self.assertEqual(self.activated, ["T2"])
+        # A tab of another group is no better than a bare one: the first listed.
+        self.navigated.clear()
+        self.activated.clear()
+        self.targets[:] = []
+        self.tab("T3", "http://localhost:5173/#/settings")
+        self.tab("T4", "http://localhost:5173/?herald-group=Other#/ledger")
+        self.open()
+        self.assertEqual(self.activated, ["T3"])
+        # The very URL still comes before the group's tab.
+        self.navigated.clear()
+        self.activated.clear()
+        self.targets[:] = []
+        self.tab("T5", "http://localhost:5173/?herald-group=Chamberlain#/ledger")
+        self.tab("T6", self.MARKED)
+        self.open()
+        self.assertEqual((self.navigated, self.activated), ([], ["T6"]))
+
+    def test_a_reused_tab_with_a_group_says_whether_the_extension_will_group_it(self):
+        self.tab("T1", "http://localhost:5173/#/ledger")
+        out, _ = self.open()
+        lines = out.splitlines()
+        self.assertEqual(len(lines), 3, out)
+        self.assertIn("reused the tab already open on this dev server", lines[1])
+        self.assertIn("reused the tab, tab group 'Chamberlain' requested", lines[2])
+        self.assertIn("edge://extensions", lines[2])
+        # No current copy installed: the install-or-reload lines, as for a new tab.
+        herald.extension_current = lambda: False
+        out, _ = self.open()
+        lines = out.splitlines()
+        self.assertEqual(len(lines), 4, out)
+        self.assertIn("reused the tab; grouping into 'Chamberlain' not confirmed", lines[2])
+        self.assertIn("--install-extension", lines[3])
+        # No group: only the reuse line.
+        out, _ = self.open("http://localhost:5173/#/ledger", None)
+        self.assertEqual(len(out.splitlines()), 2, out)
+        self.assertEqual(self.launched, [])
 
     def test_another_origin_opens_a_new_tab(self):
         for other in ("http://localhost:5174/#/accounts",        # another port

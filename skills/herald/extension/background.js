@@ -88,7 +88,10 @@ const RULES = [
     // One tab per dev server: a tab just opened on an origin (scheme, host
     // and port) a grouped tab already shows is a twin too, whatever its route.
     // The twin is kept and sent to the new tab's URL. localhost and 127.0.0.1
-    // are different origins.
+    // are different origins. Only a tab with no opener counts: herald's tabs
+    // (opened from the command line or the debug port) have none, while one
+    // the user opened from the page (Cmd-click, middle-click, window.open)
+    // has one and is theirs, kept beside the other.
     appKey(raw) {
       try {
         return new URL(raw).origin;
@@ -224,12 +227,13 @@ async function place(tabId, url, target, fresh) {
     // A tab for this page is already in the group: show that one instead of
     // keeping a duplicate. It hot-reloads itself, so it is already current.
     // A rule with an appKey (dev) also takes a tab on the same app, just
-    // opened on another route, and sends it to the new tab's URL; a tab on
-    // that very page comes first, so it is not sent anywhere.
+    // opened on another route with no opener, and sends it to the new tab's
+    // URL; a tab on that very page comes first, so it is not sent anywhere.
     if (fresh || !rule.twinsOnlyWhenNew) {
       const members = (await chrome.tabs.query({ groupId: group.id })).filter((t) => t.id !== tabId);
       const twin = members.find((t) => rule.key(t.url) === rule.key(url))
-        || (fresh && rule.appKey && members.find((t) => rule.appKey(t.url) === rule.appKey(url)));
+        || (fresh && rule.appKey && tab.openerTabId === undefined
+          && members.find((t) => rule.appKey(t.url) === rule.appKey(url)));
       if (twin) {
         await chrome.tabs.remove(tabId);
         if (rule.key(twin.url) !== rule.key(url)) {

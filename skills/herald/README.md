@@ -175,16 +175,25 @@ choice and why, and whether the debug port answers.
 - **Dev servers.** `--open-url URL --group NAME` is how an agent opens a dev
   server for the user to test: always this, never a bare `open`. The URL opens
   in the same browser pages do, and never the system default: when that
-  browser cannot open it, the command fails. One tab per dev server: when
+  browser cannot open it, the command fails. One tab per dev server: for a
+  local dev server's URL (the hosts below), with or without `--group`, when
   the herald browser is the debug one and its port answers, a tab already
   open on the URL's origin (scheme, host and port, explicit or the scheme's
   default; any path, query or hash, marker or not) is brought forward
   (`/json/activate`) and, when its URL differs, sent to the one asked for
   with `Page.navigate` over the tab's DevTools websocket (a minimal standard
-  library client). No new tab opens, and the output says the tab was reused
-  and what it showed before. `localhost` and `127.0.0.1` count as different
-  origins. No tab on that origin, a port that does not answer, a navigation
-  that fails, or a browser that is not the debug one: a new tab, as before.
+  library client). Among several tabs on the origin, the one on that very
+  URL wins, then one carrying the same `herald-group` name, then the first
+  the port lists. No new tab opens, and the output says the tab was reused
+  and what it showed before, then, with `--group`, the same extension line a
+  new tab gets. `localhost` and `127.0.0.1` count as different origins. Any
+  other host is never reused, so a user's tab there is never sent elsewhere.
+  No tab on that origin, a port that does not answer, a navigation that
+  fails, or a browser that is not the debug one: a new tab, as before. A
+  page holding a "Leave site?" dialog may keep the navigation from answering
+  before its timeout, and then a new tab opens. Under WSL NAT networking the
+  navigation always fails (herald reads the port's tabs through `curl.exe`
+  there, and the websocket has no such route), so a new tab opens there.
   With `--group`, a local URL
   (`localhost`, `127.0.0.1`, `[::1]`, `*.localhost`, `*.test`) gets a
   `herald-group=NAME` query parameter, placed before the hash
@@ -204,7 +213,10 @@ choice and why, and whether the debug port answers.
   tabs' `lastAccessed` (the last time a tab became active in each). It closes
   a new tab whose origin (scheme, host and port) a tab in the group already
   shows, bringing that one forward and sending it to the new tab's URL when
-  its route differs (one tab per dev server). A tab already in use that
+  its route differs (one tab per dev server). That origin rule takes only a
+  tab with no opener, as herald's are: a tab the user opened from the page
+  (Cmd-click, middle-click, `window.open`) is theirs and is kept beside the
+  other. A tab already in use that
   navigates onto such an origin is never closed, nor is one found on browser
   start or
   extension reload (a tab the user dragged out of the group comes back with
