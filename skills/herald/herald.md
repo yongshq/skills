@@ -66,9 +66,10 @@ python3 <skill folder>/herald.py --open-url http://localhost:5173/#/ledger --gro
   tab group extension puts the tab in that group, one group per name with its
   own fixed colour, and a tab just opened on an origin the group already shows
   is closed: the tab already there is brought forward and sent to the new
-  tab's route. A tab the user opened from the page (Cmd-click, middle-click,
-  or the app's `window.open`) has an opener and is theirs: it is kept beside
-  the other, as is a tab the user navigated. A group with that
+  tab's route. Tabs you open from the app's page (Cmd/middle-click,
+  `window.open`) are kept, as is a tab you navigated; a tab with no opener
+  (a reopened closed tab, a bookmark, herald's own) on a server the group
+  already shows is merged into the open tab. A group with that
   name that already exists is always used, in whatever window it is, and that
   window comes to the front. A new
   group is made in the user's most recently focused normal window, never the
@@ -344,10 +345,10 @@ drive their browser.
 4. In the extension's **Details**, turn on **Allow access to file URLs**.
 
 After a change to `extension/`, rerun step 1 and press the extension's reload
-icon. Dev server groups need version 1.4.3 or later (1.4.0 adds the window
+icon. Dev server groups need version 1.4.4 or later (1.4.0 adds the window
 choice and the `storage` permission for it, 1.4.1 the choice right after a
 reload, 1.4.2 one tab per dev server origin, 1.4.3 keeping tabs the user
-opened from the page); `--open-url --group` says so
+opened from the page, 1.4.4 also on the very same route); `--open-url --group` says so
 when the installed copy is older,
 comparing versions as numbers.
 

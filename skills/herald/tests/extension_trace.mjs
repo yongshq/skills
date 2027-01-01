@@ -166,11 +166,12 @@ function fakeChrome() {
       return tab.id;
     },
     // What a Cmd-click, a middle-click or the page's window.open does: a new
-    // tab beside its opener, in the opener's window, with openerTabId set.
-    // herald's own tabs (the command line, the debug port) have no opener.
+    // tab beside its opener, in the opener's window and group, with
+    // openerTabId set. herald's own tabs (the command line, the debug port)
+    // have no opener.
     openFromPage(openerId, url) {
       const opener = tabGet(openerId);
-      const tab = { id: nextId++, windowId: opener.windowId, url: "", groupId: -1, active: false, openerTabId: openerId };
+      const tab = { id: nextId++, windowId: opener.windowId, url: "", groupId: opener.groupId, active: false, openerTabId: openerId };
       tabs.push(tab);
       listeners.created.forEach((f) => f({ ...tab, pendingUrl: url }));
       tab.url = url;
@@ -438,6 +439,23 @@ function groupNamed(env, title) {
   assert.equal(env.tabs.find((t) => t.id === app).navigations, navBefore,
     "opened from the page: no navigation of the tab it came from");
   console.log("opened from the page -> kept beside the other, tabs %d", s.members.length);
+  // The opener is a marked tab the user dragged out of the group: a new tab
+  // it opens is not in the group, so the opener rule is what keeps it, on
+  // another route and on the very route a tab in the group already shows.
+  const appUrl = env.tabs.find((t) => t.id === app).url;
+  const theirsGroup = env.tabs.find((t) => t.id === theirs).groupId;
+  env.user.ungroup(theirs);
+  const sideRoute = env.user.openFromPage(theirs, ACCOUNTS);
+  await ctx.__drain();
+  assert.ok(env.tabs.some((t) => t.id === sideRoute), "ungrouped opener, other route: the user's tab stays");
+  const sameRoute = env.user.openFromPage(theirs, appUrl);
+  await ctx.__drain();
+  assert.ok(env.tabs.some((t) => t.id === sameRoute), "ungrouped opener, same route: the user's tab stays");
+  assert.ok(env.tabs.find((t) => t.id === app).url === appUrl, "ungrouped opener: the group's tab not sent anywhere");
+  console.log("opened from an ungrouped marked tab -> kept on another route and on the same one");
+  await env.chrome.tabs.remove(sideRoute);
+  await env.chrome.tabs.remove(sameRoute);
+  await env.chrome.tabs.group({ groupId: theirsGroup, tabIds: theirs });
   // A herald open of the same route right after still collapses into a tab
   // already there: no opener, so it is herald's.
   env.user.focus(work);

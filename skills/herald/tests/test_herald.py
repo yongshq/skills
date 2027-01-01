@@ -3750,12 +3750,12 @@ class DevServerOpen(unittest.TestCase):
             with open(path, "w", encoding="utf-8") as fh:
                 json.dump(manifest, fh)
             self.assertFalse(herald.extension_current(), "an older copy")
-            # Numbers, not strings, against this version (1.4.3): 1.10 is newer
+            # Numbers, not strings, against this version (1.4.4): 1.10 is newer
             # than 1.4, and a newer copy another checkout installed counts.
-            self.assertEqual(herald.extension_version(herald.EXTENSION_DIR), (1, 4, 3, 0))
-            for version, current in (("1.10.0", True), ("2.0", True), ("1.4.3", True),
-                                     ("1.4.3.0", True), ("1.4.3.1", True), ("1.4", False),
-                                     ("1.4.2", False), ("1.4.2.9", False), ("1.3.9", False),
+            self.assertEqual(herald.extension_version(herald.EXTENSION_DIR), (1, 4, 4, 0))
+            for version, current in (("1.10.0", True), ("2.0", True), ("1.4.4", True),
+                                     ("1.4.4.0", True), ("1.4.4.1", True), ("1.4", False),
+                                     ("1.4.3", False), ("1.4.2", False), ("1.4.2.9", False), ("1.3.9", False),
                                      ("1.x", False),
                                      ("", False), ("1.2.3.4.5", False)):
                 manifest["version"] = version

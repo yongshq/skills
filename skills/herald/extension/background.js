@@ -231,9 +231,12 @@ async function place(tabId, url, target, fresh) {
     // URL; a tab on that very page comes first, so it is not sent anywhere.
     if (fresh || !rule.twinsOnlyWhenNew) {
       const members = (await chrome.tabs.query({ groupId: group.id })).filter((t) => t.id !== tabId);
-      const twin = members.find((t) => rule.key(t.url) === rule.key(url))
+      // On a dev server a tab opened from a page (it has an opener) is the
+      // user's, so neither twin takes it, even one on the very same route.
+      const theirs = rule.twinsOnlyWhenNew && tab.openerTabId !== undefined;
+      const twin = !theirs && (members.find((t) => rule.key(t.url) === rule.key(url))
         || (fresh && rule.appKey && tab.openerTabId === undefined
-          && members.find((t) => rule.appKey(t.url) === rule.appKey(url)));
+          && members.find((t) => rule.appKey(t.url) === rule.appKey(url))));
       if (twin) {
         await chrome.tabs.remove(tabId);
         if (rule.key(twin.url) !== rule.key(url)) {

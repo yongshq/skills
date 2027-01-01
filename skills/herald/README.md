@@ -214,9 +214,10 @@ choice and why, and whether the debug port answers.
   a new tab whose origin (scheme, host and port) a tab in the group already
   shows, bringing that one forward and sending it to the new tab's URL when
   its route differs (one tab per dev server). That origin rule takes only a
-  tab with no opener, as herald's are: a tab the user opened from the page
-  (Cmd-click, middle-click, `window.open`) is theirs and is kept beside the
-  other. A tab already in use that
+  tab with no opener: tabs you open from the app's page (Cmd/middle-click,
+  `window.open`) are kept; a tab with no opener (reopened closed tab,
+  bookmark, herald's own) on a server the group already shows is merged into
+  the open tab. A tab already in use that
   navigates onto such an origin is never closed, nor is one found on browser
   start or
   extension reload (a tab the user dragged out of the group comes back with
