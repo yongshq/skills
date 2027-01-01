@@ -4205,9 +4205,12 @@ def default_browser_id():
 # percent-encoded whole, so its #herald or ?herald-group= marker arrives intact
 # and the extension groups the tab as it would any other. An everyday-profile
 # Edge Dev that is running is never quit and never opened into, and the open
-# line says it is there. If edge-debug is missing or fails, or the port refuses
-# the tab, herald stops with the reason: no plain Edge Dev launch, no other
-# browser. HERALD_BROWSER naming any app, including Edge Dev, skips all this.
+# line says it is there: a windowed one with no --user-data-dir or Edge Dev's
+# default one, never a headless one or one on any other folder (such as the
+# household's browser under REEVE_HOME). If edge-debug is missing or fails,
+# or the port refuses the tab, herald stops with the reason: no plain Edge Dev
+# launch, no other browser. HERALD_BROWSER naming any app, including Edge Dev,
+# skips all this.
 EDGE_DEV = "Microsoft Edge Dev"
 EDGE_DEBUG = "edge-debug"
 
@@ -4263,11 +4266,17 @@ def user_data_dir(args):
     return debug_edge_profile(value) if found and value else None
 
 
+EDGE_DEV_EVERYDAY_PROFILE = debug_edge_profile("~/Library/Application Support/Microsoft Edge Dev")
+
+
 def everyday_edge_dev():
-    """The pids of running Edge Dev browsers not on the debug profile: main
-    processes only (helpers carry --type=). The profile is compared as a whole
-    folder, normalised, so ~/.edge-debug-profile-old is not the debug profile
-    and ~/.edge-debug-profile/ is."""
+    """The pids of running Edge Dev browsers on the everyday profile: main
+    processes only (helpers carry --type=), windowed (never --headless), with
+    no --user-data-dir or Edge Dev's own default one. Any other folder is not
+    the everyday profile: the debug profile, the household's headless browser
+    under REEVE_HOME, a profile started by hand. The folder is compared whole,
+    normalised, so ~/Library/Application Support/Microsoft Edge Dev/ is the
+    default and ~/.edge-debug-profile-old is not."""
     try:
         out = subprocess.run(["ps", "-axo", "pid=,args="], stdin=subprocess.DEVNULL,
                              capture_output=True, text=True, timeout=5, check=True).stdout
@@ -4280,7 +4289,10 @@ def everyday_edge_dev():
         args = " %s " % args.strip()
         if not args.split(" --", 1)[0].rstrip().endswith(exe) or " --type=" in args:
             continue
-        if user_data_dir(args) != EDGE_DEBUG_PROFILE:
+        if " --headless " in args or " --headless=" in args:
+            continue
+        profile = user_data_dir(args)
+        if profile != EDGE_DEBUG_PROFILE and profile in (None, EDGE_DEV_EVERYDAY_PROFILE):
             pids.append(pid)
     return pids
 

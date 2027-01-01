@@ -2968,15 +2968,67 @@ class DebugEdge(unittest.TestCase):
     def test_everyday_edge_dev_reads_main_processes_off_the_debug_profile(self):
         profile = herald.EDGE_DEBUG_PROFILE
         self.ps = [self.DEBUG_PROC % profile, self.HELPER_PROC, self.EVERYDAY_PROC,
-                   # Another profile that only starts like the debug one.
+                   # Another profile that only starts like the debug one: not
+                   # the debug profile, not the everyday one either.
                    self.DEBUG_PROC.replace("39780", "602") % (profile + "-old"),
                    "603 /Users/x/Applications/Microsoft Edge Dev.app/Contents/MacOS/Microsoft Edge Dev "
                    "--profile-directory=Default",
                    "604 /Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
                    "605 /usr/bin/grep Microsoft Edge Dev.app/Contents/MacOS/Microsoft Edge Dev"]
-        self.assertEqual(herald.everyday_edge_dev(), ["501", "602", "603"])
+        self.assertEqual(herald.everyday_edge_dev(), ["501", "603"])
         self.ps = [self.DEBUG_PROC % profile]
         self.assertEqual(herald.everyday_edge_dev(), [])
+
+    def test_everyday_edge_dev_is_windowed_on_the_default_profile_only(self):
+        exe = "/Applications/Microsoft Edge Dev.app/Contents/MacOS/Microsoft Edge Dev"
+        default = herald.EDGE_DEV_EVERYDAY_PROFILE
+        self.assertEqual(default, os.path.join(os.path.expanduser("~"), "Library",
+                                               "Application Support", "Microsoft Edge Dev"))
+        reeve_home = os.path.join(self.dir, "reeve home")
+        reeve_profile = os.path.join(reeve_home, "state", "browser", "profile")
+        saved = herald.REEVE_HOME, os.environ.get("REEVE_HOME")
+        herald.REEVE_HOME = os.environ["REEVE_HOME"] = reeve_home
+        try:
+            cases = [
+                # The household's headless browser, exactly as ps shows it.
+                ("%s --headless=new --remote-debugging-port=9333 --user-data-dir=%s"
+                 % (exe, reeve_profile), False),
+                ("%s --headless --user-data-dir=%s" % (exe, default), False),
+                ("%s --headless" % exe, False),
+                # Windowed, but on a folder under REEVE_HOME: not everyday.
+                ("%s --remote-debugging-port=9333 --user-data-dir=%s" % (exe, reeve_profile),
+                 False),
+                # Windowed on the everyday profile: named.
+                (exe, True),
+                ("%s --profile-directory=Default" % exe, True),
+                ("%s --user-data-dir=%s" % (exe, default), True),
+                ("%s --user-data-dir=%s/" % (exe, default), True),
+                # The debug profile and a main-binary helper: never named.
+                ("%s --user-data-dir=%s --remote-debugging-port=9222"
+                 % (exe, herald.EDGE_DEBUG_PROFILE), False),
+                ("%s --type=crashpad-handler --database=%s/Crashpad" % (exe, default), False),
+                (self.HELPER_PROC.partition(" ")[2], False),
+            ]
+            for args, named in cases:
+                with self.subTest(args=args):
+                    self.ps = ["900 " + args]
+                    self.assertEqual(herald.everyday_edge_dev(), ["900"] if named else [])
+            # The bug as reported: only the headless household browser and the
+            # debug profile are up, so the open line names no everyday one.
+            self.ps = ["5239 " + cases[0][0], self.DEBUG_PROC % herald.EDGE_DEBUG_PROFILE,
+                       self.HELPER_PROC]
+            self.server.up = True
+            result, out, _ = self.open_page()
+            self.assertEqual(result[1], "debug")
+            self.assertNotIn("everyday", result[0] + out)
+            self.assertEqual(self.server.opened, [self.MARKED])
+            self.assert_never_plain_edge_dev()
+        finally:
+            herald.REEVE_HOME = saved[0]
+            if saved[1] is None:
+                os.environ.pop("REEVE_HOME", None)
+            else:
+                os.environ["REEVE_HOME"] = saved[1]
 
     def test_a_trailing_slash_profile_reaches_edge_debug_as_written(self):
         raw = os.path.join(self.dir, "edge profile") + "/"
@@ -2992,8 +3044,10 @@ class DebugEdge(unittest.TestCase):
             for given in (raw, raw.rstrip("/")):
                 self.ps = [self.DEBUG_PROC % given, self.HELPER_PROC]
                 self.assertEqual(herald.everyday_edge_dev(), [])
+            # A folder that only starts like it is another profile, and not
+            # the everyday one: not named either.
             self.ps.append(self.DEBUG_PROC.replace("39780", "602") % (raw.rstrip("/") + "-old"))
-            self.assertEqual(herald.everyday_edge_dev(), ["602"])
+            self.assertEqual(herald.everyday_edge_dev(), [])
             # Started by hand with the slash and up: edge-debug, given the
             # value as the user wrote it, matches its own ps line literally
             # and says it is running; the page is delivered.

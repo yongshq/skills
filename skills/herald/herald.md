@@ -293,7 +293,11 @@ page never lands in a stray browser on 9222. The page then goes
 in through that port as a new tab (`PUT /json/new`), its `#herald` or
 `?herald-group=` marker intact, so the extension still groups it. An
 everyday-profile Edge Dev that is already running is never quit and never
-opened into; the `opened in` line names it as left alone. If `edge-debug` is
+opened into; the `opened in` line names it as left alone. Only a windowed Edge
+Dev with no `--user-data-dir`, or Edge Dev's default
+`~/Library/Application Support/Microsoft Edge Dev`, counts as that: a
+`--headless` one, or one on any other folder (the reeve's browser under
+`$REEVE_HOME`, a profile started by hand), is not named. If `edge-debug` is
 missing or fails, or the port refuses the tab, herald stops with the reason
 and opens nothing: never a plain Edge Dev launch, never another browser. Say
 that reason to the user; do not work around it with a bare `open`.
